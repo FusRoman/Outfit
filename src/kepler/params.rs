@@ -127,7 +127,19 @@ impl UniversalKeplerParams {
         }
     }
 
+    /// Solve the universal Kepler equation with the configured solver.
+    ///
+    /// # Errors
+    ///
+    /// * [`OutfitError::DegenerateState`] if `dt`, `r0`, `sig0`, `mu` or
+    ///   `alpha` is not finite. A NaN `alpha` would otherwise be classified
+    ///   as parabolic and sent to the preliminary solvers with meaningless
+    ///   inputs.
+    /// * [`OutfitError::NewtonRaphsonKeplerConvergence`] or
+    ///   [`OutfitError::BrentDekkerKeplerConvergence`] if the solver does not
+    ///   converge.
     pub fn solve(&self) -> Result<UniversalKeplerSolution, OutfitError> {
+        self.reject_non_finite_inputs()?;
         match self.solver_type.kind {
             SolverKind::NewtonRaphson => {
                 solve_kepuni_with_guess(self).ok_or(OutfitError::NewtonRaphsonKeplerConvergence)
@@ -138,6 +150,26 @@ impl UniversalKeplerParams {
             SolverKind::Auto => solve_kepuni_with_guess(self)
                 .or_else(|| solve_kepuni_brent_dekker(self))
                 .ok_or(OutfitError::BrentDekkerKeplerConvergence),
+        }
+    }
+
+    /// Return an error if any input of the Kepler equation is NaN or infinite.
+    ///
+    /// `e0` is not checked: it is only used as a hint by the preliminary
+    /// solvers, and rounding can make it NaN for a near-circular orbit.
+    fn reject_non_finite_inputs(&self) -> Result<(), OutfitError> {
+        let inputs = [
+            ("dt", self.dt),
+            ("r0", self.r0),
+            ("sig0", self.sig0),
+            ("mu", self.mu),
+            ("alpha", self.alpha),
+        ];
+        match inputs.iter().find(|(_, value)| !value.is_finite()) {
+            Some((name, value)) => Err(OutfitError::DegenerateState(format!(
+                "universal Kepler input {name} is not finite ({value})"
+            ))),
+            None => Ok(()),
         }
     }
 
@@ -481,6 +513,35 @@ mod kepler_params_tests {
     fn initial_psi_ignores_guess_for_zero_dt() {
         let base = elliptic_params(0.0, 1.0, SolverKind::NewtonRaphson);
         assert_eq!(with_guess(base, 0.2).initial_psi(), base.prelim_kepuni());
+    }
+
+    /// Non-finite inputs are rejected before reaching any solver (a NaN
+    /// `alpha` would be classified as parabolic and used to panic there).
+    #[test]
+    fn solve_rejects_non_finite_inputs() {
+        let setters: [fn(&mut UniversalKeplerParams, f64); 5] = [
+            |p, x| p.dt = x,
+            |p, x| p.r0 = x,
+            |p, x| p.sig0 = x,
+            |p, x| p.mu = x,
+            |p, x| p.alpha = x,
+        ];
+        for kind in [
+            SolverKind::NewtonRaphson,
+            SolverKind::BrentDecker,
+            SolverKind::Auto,
+        ] {
+            for set in setters {
+                for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+                    let mut params = elliptic_params(10.0, 1.0, kind);
+                    set(&mut params, bad);
+                    assert!(matches!(
+                        params.solve(),
+                        Err(OutfitError::DegenerateState(_))
+                    ));
+                }
+            }
+        }
     }
 
     // -----------------------------------------------------------------------

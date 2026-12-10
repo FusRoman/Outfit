@@ -71,6 +71,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ### Fixed
 
+- **Universal propagation panicked on a non-finite initial state**
+  - A NaN in the position, velocity or epochs gave a NaN `alpha`, which was
+    classified as parabolic; the parabolic preliminary solver then panicked
+    (`partial_cmp(...).unwrap()` on NaN roots). Present since 5.0.2.
+  - `propagate_universal` (and the STM / position-partials variants) now
+    return `OutfitError::DegenerateState` when the position, velocity, `t0`
+    or `t1` contains a NaN or an infinity. `UniversalKeplerParams::solve`
+    returns the same error when `dt`, `r0`, `sig0`, `mu` or `alpha` is not
+    finite, which also covers `velocity_correction`.
+  - The root selection of the parabolic preliminary solver no longer panics
+    on NaN values.
+
 - **Newton–Raphson Kepler solver could return inconsistent Stumpff values**
   - When the iteration stopped on a step below the absolute tolerance, the
     solver returned the updated universal anomaly `ψ` together with the

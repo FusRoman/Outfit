@@ -103,6 +103,7 @@ pub struct UniversalPropagResult {
 ///   the Lagrange coefficients and the universal anomaly $\psi$ (usable as
 ///   a warm start for a following propagation).
 /// * `Err(OutfitError)` – If:
+///   - the input position, velocity or epochs contain a NaN or an infinity,
 ///   - the input position has zero norm,
 ///   - the orbit is parabolic ($\alpha \approx 0$),
 ///   - the universal Kepler solver does not converge (see [`UniversalKeplerParams::solve`](crate::kepler::UniversalKeplerParams::solve)),
@@ -161,6 +162,16 @@ pub(crate) fn propagate_universal_detailed(
     solver_type: SolverType,
 ) -> Result<DetailedUniversalPropagation, OutfitError> {
     let gravitational_parameter = GAUSS_GRAV_SQUARED;
+
+    if !(position.iter().all(|c| c.is_finite())
+        && velocity.iter().all(|c| c.is_finite())
+        && t0.is_finite()
+        && t1.is_finite())
+    {
+        return Err(OutfitError::DegenerateState(format!(
+            "initial state or epochs are not finite (r0 = {position:?}, v0 = {velocity:?}, t0 = {t0}, t1 = {t1})"
+        )));
+    }
 
     let initial_scalars =
         InitialStateScalars::from_state(position, velocity, gravitational_parameter);
