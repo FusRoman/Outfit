@@ -2,6 +2,32 @@
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Analytical state transition matrix of the two-body problem**
+  - New `kepler::propagate_universal_with_stm`: propagates a Cartesian state
+    like `propagate_universal` and also returns the 6×6 state transition
+    matrix `Φ(t1, t0) = ∂(r1, v1)/∂(r0, v0)` in closed form, without a
+    second Kepler solve and without heap allocation.
+  - New `kepler::propagate_universal_with_position_partials`: same
+    propagation, returning only the position rows `∂r1/∂(r0, v0)` (3×6).
+  - Elliptic and hyperbolic orbits, forward and backward propagation. The
+    propagated state is bit-for-bit identical to `propagate_universal`.
+  - Tested against central finite differences and against the algebraic
+    properties of the matrix (identity at Δt = 0, composition, inverse,
+    symplecticity), with unit and property-based tests.
+  - New Criterion groups `propagate_universal_with_stm/scenarios` and
+    `propagate_universal_with_position_partials/scenarios`.
+
+### Changed
+
+- `propagate_universal` now delegates to an internal
+  `propagate_universal_detailed`, which also exposes the intermediate
+  quantities needed by the derivatives. Its outputs are unchanged bit for
+  bit, which a new regression test pins.
+
 ## [5.0.2] - 2026-11-03
 
 ### Fixed

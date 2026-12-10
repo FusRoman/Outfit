@@ -77,6 +77,9 @@
 //! - [`prelim_kepuni`](crate::kepler::UniversalKeplerParams::prelim_kepuni): dispatch to [`prelim_elliptic`](crate::kepler::prelim_elliptic) / [`prelim_hyperbolic`](crate::kepler::prelim_hyperbolic) for ψ guess.
 //! - [`solve_kepuni`](crate::kepler::solve_kepuni): universal Kepler solver → `(ψ, s0, s1, s2, s3)`.
 //! - [`velocity_correction`](crate::kepler::velocity_correction): apply f–g to update velocity `(v₂_corrected, f, g)`.
+//! - [`propagate_universal`](crate::kepler::propagate_universal): propagate a Cartesian state `(r, v)` between two epochs.
+//! - [`propagate_universal_with_stm`](crate::kepler::propagate_universal_with_stm): same propagation, plus the analytical 6×6 state transition matrix `∂(r₁, v₁)/∂(r₀, v₀)`.
+//! - [`propagate_universal_with_position_partials`](crate::kepler::propagate_universal_with_position_partials): same propagation, plus the position rows `∂r₁/∂(r₀, v₀)` only.
 //!
 //! ## Error Handling
 //! -----------------
@@ -156,6 +159,7 @@ mod orbit_type;
 mod params;
 mod prelim_kepler;
 mod propagation;
+mod state_transition;
 mod stumpff;
 mod universal_kepler_solution;
 mod velocity;
@@ -168,6 +172,10 @@ pub use prelim_kepler::prelim_elliptic::prelim_elliptic;
 pub use prelim_kepler::prelim_hyperbolic::prelim_hyperbolic;
 pub use prelim_kepler::prelim_parabolic::ParabolicPrelimMethod;
 pub use propagation::{propagate_universal, UniversalPropagResult};
+pub use state_transition::{
+    propagate_universal_with_position_partials, propagate_universal_with_stm,
+    UniversalPropagPositionPartialsResult, UniversalPropagStmResult,
+};
 pub use stumpff::s_funct;
 pub use universal_kepler_solution::UniversalKeplerSolution;
 pub use velocity::{velocity_correction, velocity_correction_with_guess};
