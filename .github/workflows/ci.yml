@@ -119,6 +119,9 @@ jobs:
       (needs.semver-pr.result == 'success' || needs.semver-pr.result == 'skipped') &&
       (needs.backends.result == 'success' || needs.backends.result == 'skipped')
     strategy:
+      # Run every feature set to the end, so that one failing job does not
+      # hide the results of the others.
+      fail-fast: false
       matrix:
         features: [default, parallel, ephem-anise, ephem-anise-parallel]
 
