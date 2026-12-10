@@ -135,18 +135,22 @@ fn test_iod_from_polars() {
     );
 
     // --- traj 95777 ---
+    // Reference values regenerated when the Newton–Raphson Kepler solver
+    // started returning Stumpff values evaluated at the returned universal
+    // anomaly: elements moved by at most 1e-11 in relative terms, and the
+    // normalized RMS, which is close to zero, by 3e-8 in absolute terms.
     let best_orbit = full_orbit.remove(&"95777".into()).unwrap().unwrap();
     let orbit = best_orbit.orbital_elements();
 
     let expected_orbit = OrbitalElements::Keplerian {
         elements: KeplerianElements {
             reference_epoch: 60894.252965553926,
-            semi_major_axis: 1.247019899458668,
-            eccentricity: 0.20820694219067884,
-            inclination: 0.08116316043057617,
-            ascending_node_longitude: 2.4955492264292034,
-            periapsis_argument: 2.547031852373195,
-            mean_anomaly: 0.29839367498266756,
+            semi_major_axis: 1.2470198994573132,
+            eccentricity: 0.20820694219038569,
+            inclination: 0.0811631604307039,
+            ascending_node_longitude: 2.495549226436509,
+            periapsis_argument: 2.547031852362605,
+            mean_anomaly: 0.29839367498541686,
         },
         uncertainty: None,
         covariance: None,
@@ -155,7 +159,7 @@ fn test_iod_from_polars() {
     assert!(approx_equal(&expected_orbit, orbit, test_epsilon));
     assert_relative_eq!(
         best_orbit.orbit_quality(),
-        0.014544406342677106,
+        0.014544376233054402,
         epsilon = test_epsilon,
         max_relative = test_max_relative
     );

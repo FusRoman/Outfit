@@ -68,6 +68,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ### Fixed
 
+- **Newton–Raphson Kepler solver could return inconsistent Stumpff values**
+  - When the iteration stopped on a step below the absolute tolerance, the
+    solver returned the updated universal anomaly `ψ` together with the
+    Stumpff values `s0 … s3` of the previous iterate. The mismatch reached
+    about `1e-13` in relative terms for `ψ ≈ 6`, and propagated to `f`, `g`,
+    `ḟ`, `ġ`, `r1` and the state transition matrix.
+  - The step criterion is now `|Δψ| ≤ ε (1 + |ψ|)` only (the absolute
+    criterion was a special case of it), and the Stumpff values are always
+    evaluated at the returned `ψ`. A property-based test checks that every
+    returned solution satisfies `s_funct(ψ, α) == (s0, s1, s2, s3)` bit for
+    bit. No measurable performance change.
+  - Results that went through this exit move slightly. The reference values
+    of two non-regression tests were regenerated:
+    `test_diff_cor_nbody_nonregression` (8467: elements within `1e-12`,
+    covariance within `5e-8` in relative terms) and `test_iod_from_polars`
+    (95777: elements within `1e-11` in relative terms, normalized RMS by
+    `3e-8`).
 - **Preliminary hyperbolic Kepler solve ran all its iterations**
   - `solve_hyperbolic_kepler_equation` tested the hyperbolic anomaly itself
     instead of the size of its Newton update against the tolerance, so it
