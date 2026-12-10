@@ -449,8 +449,7 @@ fn select_physical_root(
             .min_by(|first_root, second_root| {
                 (**first_root - linear_estimate)
                     .abs()
-                    .partial_cmp(&(**second_root - linear_estimate).abs())
-                    .unwrap()
+                    .total_cmp(&(**second_root - linear_estimate).abs())
             })
             .expect("candidate_roots must be non-empty")
     };

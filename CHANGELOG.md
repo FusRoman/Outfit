@@ -2,6 +2,124 @@
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Breaking
+
+- **`UniversalPropagResult.psy` renamed to `universal_anomaly`**
+  - Same value (the universal anomaly ψ, in AU^½), now under the name used by
+    `UniversalKeplerSolution`. Migration: replace `result.psy` with
+    `result.universal_anomaly`.
+  - `UniversalPropagResult`, `UniversalPropagStmResult` and
+    `UniversalPropagPositionPartialsResult` now derive `Clone`, `Copy` and
+    `PartialEq`.
+- **`velocity_correction` and `velocity_correction_with_guess` return a
+  `VelocityCorrection` struct**
+  - Fields: `velocity`, `f`, `g`, `universal_anomaly`. Both functions return
+    it; previously they returned the tuples `(v, f, g)` and `(v, f, g, ψ)`.
+  - Migration: `let (v, f, g, psi) = velocity_correction_with_guess(...)?;`
+    becomes `let c = velocity_correction_with_guess(...)?;`, then use
+    `c.velocity`, `c.f`, `c.g` and `c.universal_anomaly`.
+  - The warm-start argument of `velocity_correction_with_guess` is renamed
+    `psi_guess` (it was `chi_guess`); positional calls are unaffected.
+
+### Added
+
+- **Analytical state transition matrix of the two-body problem**
+  - New `kepler::propagate_universal_with_stm`: propagates a Cartesian state
+    like `propagate_universal` and also returns the 6×6 state transition
+    matrix `Φ(t1, t0) = ∂(r1, v1)/∂(r0, v0)` in closed form, without a
+    second Kepler solve and without heap allocation.
+  - New `kepler::propagate_universal_with_position_partials`: same
+    propagation, returning only the position rows `∂r1/∂(r0, v0)` (3×6).
+  - Elliptic and hyperbolic orbits, forward and backward propagation. The
+    propagated state is bit-for-bit identical to `propagate_universal`.
+  - Tested against central finite differences and against the algebraic
+    properties of the matrix (identity at Δt = 0, composition, inverse,
+    symplecticity), with unit and property-based tests.
+  - New Criterion groups `propagate_universal_with_stm/scenarios` and
+    `propagate_universal_with_position_partials/scenarios`.
+
+### Changed
+
+- `propagate_universal` now delegates to an internal
+  `propagate_universal_detailed`, which also exposes the intermediate
+  quantities needed by the derivatives. A new regression test pins its
+  outputs bit for bit.
+- **Shared building blocks in `kepler`** (internal, no public API change)
+  - `InitialStateScalars` computes `(r0, σ0, α)` and the eccentricity of a
+    state once for `propagate_universal`, `velocity_correction` and the state
+    transition matrix.
+  - `LagrangeCoefficients` holds the formulas of `f, g, ḟ, ġ` and of the
+    propagated distance `r1`.
+  - `UniversalKeplerParams::kepler_residual` is the single evaluation of the
+    universal Kepler residual and its derivative, used by the Newton–Raphson
+    and Brent–Dekker solvers.
+  - `velocity_correction` now takes `α` from `InitialStateScalars` instead of
+    `2E/μ` (no change in the results), and computes the Lagrange coefficient
+    from the state, `g = (r0 s1 + σ0 s2)/√μ`, like the propagation and the
+    state transition matrix, instead of `g = Δt − s3/√μ`. Both forms are
+    equal at the root of the Kepler equation; IOD results move at the
+    rounding level (see *Fixed* for the regenerated reference values).
+- **Tests**
+  - `src/kepler/propagation.rs` is split into `propagation/mod.rs` and one
+    test file per family (`real_data`, `bit_exact`, `edge_cases`,
+    `invariants`).
+  - Shared test fixtures (`kepler::test_fixtures`): reference solver
+    configuration, reference epoch, and test states built from orbital
+    elements, replacing six copies of the solver configuration.
+
+### Fixed
+
+- **Universal propagation panicked on a non-finite initial state**
+  - A NaN in the position, velocity or epochs gave a NaN `alpha`, which was
+    classified as parabolic; the parabolic preliminary solver then panicked
+    (`partial_cmp(...).unwrap()` on NaN roots). Present since 5.0.2.
+  - `propagate_universal` (and the STM / position-partials variants) now
+    return `OutfitError::DegenerateState` when the position, velocity, `t0`
+    or `t1` contains a NaN or an infinity. `UniversalKeplerParams::solve`
+    returns the same error when `dt`, `r0`, `sig0`, `mu` or `alpha` is not
+    finite, which also covers `velocity_correction`.
+  - The root selection of the parabolic preliminary solver no longer panics
+    on NaN values.
+
+- **Newton–Raphson Kepler solver could return inconsistent Stumpff values**
+  - When the iteration stopped on a step below the absolute tolerance, the
+    solver returned the updated universal anomaly `ψ` together with the
+    Stumpff values `s0 … s3` of the previous iterate. The mismatch reached
+    about `1e-13` in relative terms for `ψ ≈ 6`, and propagated to `f`, `g`,
+    `ḟ`, `ġ`, `r1` and the state transition matrix.
+  - The step criterion is now `|Δψ| ≤ ε (1 + |ψ|)` only (the absolute
+    criterion was a special case of it), and the Stumpff values are always
+    evaluated at the returned `ψ`. A property-based test checks that every
+    returned solution satisfies `s_funct(ψ, α) == (s0, s1, s2, s3)` bit for
+    bit. No measurable performance change.
+  - Together with the new form of `g` in `velocity_correction`, results move
+    at the rounding level. Reference values were regenerated in
+    `test_diff_cor_nbody_nonregression` (8467: elements within `2e-12` in
+    relative terms, i.e. below `1e-10` σ; covariance within `5e-8`),
+    `test_iod_from_polars` (elements within `3e-10`, normalized RMS within
+    `4e-7`), `test_gauss_iod` (RMS within `1e-10` in relative terms), and in
+    the unit tests of `velocity_correction` and of the Gauss correction (a
+    few ulps) and of `estimate_best_orbit` (RMS within `3e-10` in relative
+    terms).
+- **Preliminary hyperbolic Kepler solve ran all its iterations**
+  - `solve_hyperbolic_kepler_equation` tested the hyperbolic anomaly itself
+    instead of the size of its Newton update against the tolerance, so it
+    almost never stopped early. A hyperbolic `propagate_universal` is about
+    3.5 times faster (761 ns → 215 ns in the `hyperbolic` scenario of the
+    benchmark).
+  - The root found by the main solver is unchanged; only its starting value
+    differs. In the benchmark scenarios, only the nearly parabolic
+    hyperbolic case moved, by one unit in the last place on `g`, `ḟ` and `ψ`.
+- **Documentation of the `kepler` module**
+  - The energy parameter is documented everywhere as `α = (v² − 2μ/r)/μ =
+    −1/a`, as used by the code, instead of `α = 2E`; the Kepler equation and
+    the Lagrange coefficients are written without the spurious `μ` factors.
+  - Corrected units and roles of `s0 … s3` in `UniversalKeplerSolution`, the
+    relation with the classical Stumpff functions (`s_n = ψⁿ c_n(−αψ²)`),
+    and the arguments and return value of `propagate_universal`.
+
 ## [5.0.2] - 2026-11-03
 
 ### Fixed
