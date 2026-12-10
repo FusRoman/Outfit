@@ -46,7 +46,8 @@
 
 use nalgebra::RowVector3;
 
-use crate::kepler::propagation::InitialStateScalars;
+use crate::kepler::initial_state::InitialStateScalars;
+use crate::kepler::lagrange::LagrangeCoefficients;
 
 use super::stumpff_partials::ExtendedStumpff;
 
@@ -75,15 +76,17 @@ pub(crate) struct LagrangeScalarGradients {
 /// * `scalars` – Invariants $(r_0, \sigma_0, \alpha)$ of the initial state.
 /// * `stumpff` – $s_0 \ldots s_5$ at the converged $(\psi, \alpha)$.
 /// * `propagated_radius` – $r_1$, which is also $\partial K / \partial \psi$.
+/// * `coefficients` – Values of $f, g, \dot f, \dot g$ at this solution.
 /// * `sqrt_mu` – $\sqrt{\mu}$.
 pub(crate) fn lagrange_scalar_gradients(
     scalars: &InitialStateScalars,
     stumpff: &ExtendedStumpff,
     propagated_radius: f64,
+    coefficients: &LagrangeCoefficients,
     sqrt_mu: f64,
 ) -> LagrangeScalarGradients {
     let initial_radius = scalars.radius;
-    let [_, s1, s2, _, _, _] = stumpff.values;
+    let [_, _, s2, _, _, _] = stumpff.values;
 
     let psi_gradient = universal_anomaly_gradient(scalars, stumpff, propagated_radius);
     let [ds0, ds1, ds2, ds3] = stumpff_total_gradients(stumpff, &psi_gradient);
@@ -94,7 +97,7 @@ pub(crate) fn lagrange_scalar_gradients(
     // f_dot * (r0 r1) = -sqrt(mu) s1, differentiated as a product.
     let radii_product = initial_radius * propagated_radius;
     let radii_product_gradient = radius_axis * propagated_radius + radius_gradient * initial_radius;
-    let f_dot = -sqrt_mu * s1 / radii_product;
+    let f_dot = coefficients.f_dot;
 
     LagrangeScalarGradients {
         f: -ds2 / initial_radius + radius_axis * (s2 / (initial_radius * initial_radius)),
@@ -162,12 +165,13 @@ pub(crate) fn propagated_radius_gradient(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::kepler::state_transition::test_support::test_solver_type;
-    use crate::kepler::{SolverType, UniversalKeplerParams};
-    use crate::GAUSS_GRAV;
+    use crate::constants::GAUSS_GRAV_SQUARED;
+    use crate::kepler::lagrange::propagated_radius;
+    use crate::kepler::test_fixtures::reference_solver_type;
+    use crate::kepler::SolverType;
     use proptest::prelude::*;
 
-    const MU: f64 = GAUSS_GRAV * GAUSS_GRAV;
+    const MU: f64 = GAUSS_GRAV_SQUARED;
 
     /// Solver configuration that only stops on the residual criterion.
     ///
@@ -178,7 +182,7 @@ mod tests {
     /// with step $h$. Disabling the step criterion removes that noise from
     /// the reference.
     fn residual_converged_solver() -> SolverType {
-        let mut solver_type = test_solver_type();
+        let mut solver_type = reference_solver_type();
         solver_type.params.convergency = 0.0;
         solver_type
     }
@@ -206,37 +210,29 @@ mod tests {
     fn evaluate(state: &ScalarState) -> Evaluation {
         let sqrt_mu = MU.sqrt();
         let scalars = state.scalars;
-        let solution = UniversalKeplerParams {
-            dt: state.time_of_flight,
-            r0: scalars.radius,
-            sig0: scalars.radial_velocity_proxy,
-            mu: MU,
-            alpha: scalars.energy_parameter,
-            e0: state.eccentricity,
-            solver_type: residual_converged_solver(),
-        }
-        .solve()
-        .expect("Kepler solve should converge");
+        let solution = scalars
+            .kepler_params(
+                state.time_of_flight,
+                state.eccentricity,
+                MU,
+                residual_converged_solver(),
+            )
+            .solve()
+            .expect("Kepler solve should converge");
 
-        let (s0, s1, s2, _) = solution.as_raw_stumpff();
-        let r0 = scalars.radius;
-        let sigma0 = scalars.radial_velocity_proxy;
-        let r1 = r0 * s0 + sigma0 * s1 + s2;
-        let stumpff = ExtendedStumpff::from_low_order(
-            solution.universal_anomaly,
-            scalars.energy_parameter,
-            solution.as_raw_stumpff(),
-        );
+        let r1 = propagated_radius(&scalars, &solution);
+        let coefficients = LagrangeCoefficients::new(&scalars, &solution, r1, sqrt_mu);
+        let stumpff = ExtendedStumpff::from_solution(&solution, scalars.energy_parameter);
 
         Evaluation {
             psi: solution.universal_anomaly,
             lagrange: [
-                1.0 - s2 / r0,
-                (r0 * s1 + sigma0 * s2) / sqrt_mu,
-                -sqrt_mu * s1 / (r0 * r1),
-                1.0 - s2 / r1,
+                coefficients.f,
+                coefficients.g,
+                coefficients.f_dot,
+                coefficients.g_dot,
             ],
-            gradients: lagrange_scalar_gradients(&scalars, &stumpff, r1, sqrt_mu),
+            gradients: lagrange_scalar_gradients(&scalars, &stumpff, r1, &coefficients, sqrt_mu),
             psi_gradient: universal_anomaly_gradient(&scalars, &stumpff, r1),
         }
     }

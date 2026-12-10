@@ -32,6 +32,7 @@
 use nalgebra::{Matrix3, Matrix3x6, Matrix6, RowVector6, Vector3};
 
 use super::lagrange_partials::LagrangeScalarGradients;
+use crate::kepler::lagrange::LagrangeCoefficients;
 
 /// Gradients of the four Lagrange coefficients with respect to the initial
 /// Cartesian state $(x_0, y_0, z_0, \dot x_0, \dot y_0, \dot z_0)$.
@@ -45,19 +46,6 @@ pub(crate) struct LagrangeStateGradients {
     pub f_dot: RowVector6<f64>,
     /// $\partial \dot g / \partial \mathbf{x}_0$.
     pub g_dot: RowVector6<f64>,
-}
-
-/// Values of the four Lagrange coefficients.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct LagrangeCoefficients {
-    /// $f$.
-    pub f: f64,
-    /// $g$ (days).
-    pub g: f64,
-    /// $\dot f$ (1/day).
-    pub f_dot: f64,
-    /// $\dot g$.
-    pub g_dot: f64,
 }
 
 /// Map gradients over $(r_0, \sigma_0, \alpha)$ to gradients over the

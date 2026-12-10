@@ -1,103 +1,17 @@
-//! Shared helpers for the tests of the state transition matrix: test
-//! states built from orbital elements, a finite-difference reference, and
-//! matrix comparison utilities.
+//! Helpers for the tests of the state transition matrix: a
+//! finite-difference reference, matrix utilities and strategies for random
+//! states. Fixtures shared with the rest of the `kepler` module live in
+//! `kepler::test_fixtures`.
 
-use nalgebra::{Matrix3, Matrix6, Rotation3, Vector3, Vector6};
+use nalgebra::{Matrix3, Matrix6, Vector3, Vector6};
 use proptest::prelude::*;
 
-use crate::kepler::{
-    propagate_universal, ParabolicPrelimMethod, SolverKind, SolverParams, SolverType,
-};
-use crate::GAUSS_GRAV;
-
-/// Reference epoch (MJD). Only time differences matter for two-body motion.
-pub(crate) const T0: f64 = 60000.0;
+use crate::kepler::propagate_universal;
+use crate::kepler::test_fixtures::{reference_solver_type, ConicElements};
 
 /// Relative step used for central finite differences on each state
 /// component.
 pub(crate) const FINITE_DIFFERENCE_RELATIVE_STEP: f64 = 1e-6;
-
-/// Solver configuration used throughout the tests.
-pub(crate) fn test_solver_type() -> SolverType {
-    SolverType {
-        kind: SolverKind::Auto,
-        params: SolverParams {
-            convergency: 2.220446049250313e-14,
-            psi_guess: None,
-            max_iter_prelim_kepuni: 20,
-            parabolic_solving_method: ParabolicPrelimMethod::Cardano,
-        },
-    }
-}
-
-/// Orientation and shape of a conic orbit, with the position on it.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct ConicElements {
-    /// Periapsis distance $q$ (AU).
-    pub periapsis_distance: f64,
-    /// Eccentricity $e$.
-    pub eccentricity: f64,
-    /// True anomaly $\nu$ (rad).
-    pub true_anomaly: f64,
-    /// Inclination $i$ (rad).
-    pub inclination: f64,
-    /// Longitude of the ascending node $\Omega$ (rad).
-    pub ascending_node: f64,
-    /// Argument of periapsis $\omega$ (rad).
-    pub periapsis_argument: f64,
-}
-
-impl ConicElements {
-    /// Elliptic elements from the semi-major axis, with a fixed generic
-    /// orientation.
-    pub(crate) fn elliptic(semi_major_axis: f64, eccentricity: f64, true_anomaly: f64) -> Self {
-        Self {
-            periapsis_distance: semi_major_axis * (1.0 - eccentricity),
-            eccentricity,
-            true_anomaly,
-            inclination: 0.3,
-            ascending_node: 1.1,
-            periapsis_argument: 2.2,
-        }
-    }
-
-    /// Elements from the periapsis distance, with a fixed generic
-    /// orientation. Valid for every eccentricity.
-    pub(crate) fn from_periapsis(
-        periapsis_distance: f64,
-        eccentricity: f64,
-        true_anomaly: f64,
-    ) -> Self {
-        Self {
-            periapsis_distance,
-            eccentricity,
-            true_anomaly,
-            inclination: 0.5,
-            ascending_node: -0.7,
-            periapsis_argument: 0.9,
-        }
-    }
-
-    /// Heliocentric Cartesian state $(\mathbf{r}, \mathbf{v})$ in AU and AU/day.
-    pub(crate) fn to_state(self) -> (Vector3<f64>, Vector3<f64>) {
-        let mu = GAUSS_GRAV * GAUSS_GRAV;
-        let e = self.eccentricity;
-        let nu = self.true_anomaly;
-        let semi_latus_rectum = self.periapsis_distance * (1.0 + e);
-        let angular_momentum = (mu * semi_latus_rectum).sqrt();
-        let radius = semi_latus_rectum / (1.0 + e * nu.cos());
-
-        let position_perifocal = Vector3::new(radius * nu.cos(), radius * nu.sin(), 0.0);
-        let velocity_perifocal =
-            (mu / angular_momentum) * Vector3::new(-nu.sin(), e + nu.cos(), 0.0);
-
-        let rotation = Rotation3::from_axis_angle(&Vector3::z_axis(), self.ascending_node)
-            * Rotation3::from_axis_angle(&Vector3::x_axis(), self.inclination)
-            * Rotation3::from_axis_angle(&Vector3::z_axis(), self.periapsis_argument);
-
-        (rotation * position_perifocal, rotation * velocity_perifocal)
-    }
-}
 
 /// Concatenate position and velocity into a 6-vector.
 pub(crate) fn to_state_vector(position: &Vector3<f64>, velocity: &Vector3<f64>) -> Vector6<f64> {
@@ -110,7 +24,7 @@ pub(crate) fn to_state_vector(position: &Vector3<f64>, velocity: &Vector3<f64>) 
 pub(crate) fn propagate_state(state: &Vector6<f64>, t0: f64, t1: f64) -> Vector6<f64> {
     let position = state.fixed_rows::<3>(0).into_owned();
     let velocity = state.fixed_rows::<3>(3).into_owned();
-    let result = propagate_universal(&position, &velocity, t0, t1, test_solver_type())
+    let result = propagate_universal(&position, &velocity, t0, t1, reference_solver_type())
         .expect("propagation of a perturbed state should succeed");
     to_state_vector(&result.r1, &result.v1)
 }

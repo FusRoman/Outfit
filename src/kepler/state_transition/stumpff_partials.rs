@@ -22,6 +22,8 @@
 //! returned by the Kepler solver; they are computed by
 //! [`higher_order_stumpff`].
 
+use crate::kepler::universal_kepler_solution::UniversalKeplerSolution;
+
 /// Below this value of $|\beta| = |\alpha \psi^2|$, $s_4$ and $s_5$ are
 /// evaluated by their power series; above it, by the downward recurrence
 /// from $s_2$ and $s_3$.
@@ -68,6 +70,16 @@ impl ExtendedStumpff {
             alpha,
             values: [s0, s1, s2, s3, s4, s5],
         }
+    }
+
+    /// Extend the Stumpff values of a converged Kepler solution.
+    ///
+    /// Arguments
+    /// ---------
+    /// * `solution` – Universal anomaly and $s_0 \ldots s_3$.
+    /// * `alpha` – Energy parameter at which `solution` was computed.
+    pub fn from_solution(solution: &UniversalKeplerSolution, alpha: f64) -> Self {
+        Self::from_low_order(solution.universal_anomaly, alpha, solution.as_raw_stumpff())
     }
 
     /// Partial derivatives $\partial s_k / \partial \psi$ for $k = 0 \ldots 3$.

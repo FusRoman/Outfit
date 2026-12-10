@@ -3,7 +3,7 @@
 //!
 //! This module provides a safeguarded Newton–Raphson solver as the primary
 //! solver for the universal Kepler equation. For a more robust but slower
-//! alternative, see [`brent_dekker`](crate::kepler::brent_dekker).
+//! alternative, see [`brent_dekker_solver`](crate::kepler::brent_dekker_solver).
 //!
 //! # Algorithm overview
 //!
@@ -25,6 +25,7 @@
 
 use crate::kepler::UniversalKeplerSolution;
 
+use super::kepler_equation::KeplerResidual;
 use super::params::UniversalKeplerParams;
 use super::stumpff::s_funct;
 
@@ -208,30 +209,6 @@ fn compute_residual_tolerance(sqrt_mu_dt: f64) -> f64 {
     10.0 * f64::EPSILON * (1.0 + sqrt_mu_dt.abs())
 }
 
-/// Evaluate the universal Kepler residual  $ f(\psi) $  and its derivative
-///  $ f'(\psi) $  at the given universal anomaly.
-///
-///  $ f(\psi) = r_0 \cdot s_1 + \sigma_0 \cdot s_2 + s_3 - \sqrt{\mu} \cdot \Delta t $
-///  $ f'(\psi) = r_0 \cdot s_0 + \sigma_0 \cdot s_1 + s_2 $
-///
-/// The derivative chain of the Stumpff functions gives
-///  $ \mathrm{d}s_k / \mathrm{d}\psi = s_{k-1} $ . `alpha` here is the
-/// reciprocal semi-major-axis convention ( $ \alpha = -1/a $ ), so no extra
-/// `mu` factor is needed on the `s2`/`s3` terms — see
-/// [`UniversalKeplerParams`](crate::kepler::UniversalKeplerParams).
-#[inline]
-fn kepler_residual_and_derivative(
-    psi: f64,
-    params: &UniversalKeplerParams,
-) -> (f64, f64, (f64, f64, f64, f64)) {
-    let stumpff @ (s0, s1, s2, s3) = s_funct(psi, params.alpha);
-
-    let residual = params.r0 * s1 + params.sig0 * s2 + s3 - params.mu.sqrt() * params.dt;
-    let derivative = params.r0 * s0 + params.sig0 * s1 + s2;
-
-    (residual, derivative, stumpff)
-}
-
 /// Run the core Newton–Raphson iteration loop.
 ///
 /// Returns `Some(UniversalKeplerSolution)` on convergence, or `None` if
@@ -251,7 +228,11 @@ fn run_newton(
             return None;
         }
 
-        let (residual, derivative, stumpff) = kepler_residual_and_derivative(psi, params);
+        let KeplerResidual {
+            value: residual,
+            psi_derivative: derivative,
+            stumpff,
+        } = params.kepler_residual(psi);
 
         if residual.abs() <= residual_tolerance {
             return Some(UniversalKeplerSolution::from_raw(psi, stumpff));

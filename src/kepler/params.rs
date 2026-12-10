@@ -227,7 +227,6 @@ impl UniversalKeplerParams {
 
 #[cfg(test)]
 mod kepler_params_tests {
-    use crate::kepler::s_funct;
 
     use super::*;
     use approx::assert_abs_diff_eq;
@@ -246,8 +245,7 @@ mod kepler_params_tests {
     fn kepler_residual(sol: &UniversalKeplerSolution, params: &UniversalKeplerParams) -> f64 {
         // Recompute Stumpff functions from psi to catch any inconsistency
         // between the stored universal anomaly and the cached s.. values.
-        let (_, s1, s2, s3) = s_funct(sol.universal_anomaly, params.alpha);
-        (params.r0 * s1 + params.sig0 * s2 + s3 - params.mu.sqrt() * params.dt).abs()
+        params.kepler_residual(sol.universal_anomaly).value.abs()
     }
 
     /// Build a [`UniversalKeplerParams`] for a near-circular elliptic orbit.

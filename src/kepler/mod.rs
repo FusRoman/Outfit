@@ -1,81 +1,93 @@
-//! # Universal Kepler Propagation & f–g Velocity Update
+//! # Universal-variable two-body propagation
 //!
-//! This module implements a **universal‐variable** formulation of the two‑body
-//! problem to propagate orbital motion and to apply a **Lagrange f–g**
+//! This module implements the **universal-variable** formulation of the
+//! two-body problem. It propagates Cartesian states, optionally with their
+//! analytical state transition matrix, and applies a **Lagrange f–g**
 //! velocity correction between two position epochs.
 //!
 //! It provides:
-//! - An **orbit classifier** [`OrbitType`](crate::kepler::OrbitType) from the energy sign `alpha = 2E`,
+//! - An **orbit classifier** [`OrbitType`](crate::kepler::OrbitType) from the sign of the energy parameter `α`,
 //! - A compact container of **universal Kepler inputs** [`UniversalKeplerParams`](crate::kepler::UniversalKeplerParams),
-//! - A numerically robust evaluation of generalized **Stumpff‑like functions**
-//!   via [`s_funct`](crate::kepler::s_funct),
-//! - Practical **preliminary solvers** for the universal anomaly ψ in both
-//!   elliptic and hyperbolic regimes ([`prelim_elliptic`](crate::kepler::prelim_elliptic), [`prelim_hyperbolic`](crate::kepler::prelim_hyperbolic),
-//!   wrapped by [`prelim_kepuni`](crate::kepler::UniversalKeplerParams::prelim_kepuni)),
-//! - A Newton–Raphson **universal Kepler solver** [`solve_kepuni`](crate::kepler::solve_kepuni) that returns
-//!   ψ and the Stumpff tuple (s0, s1, s2, s3),
-//! - A high‑level **velocity correction** routine [`velocity_correction`](crate::kepler::velocity_correction) that
-//!   computes `(v₂_corrected, f, g)` from two position vectors and an initial
-//!   velocity.
+//! - A numerically robust evaluation of the **Stumpff-like functions**
+//!   `s0..s3` via [`s_funct`](crate::kepler::s_funct),
+//! - **Preliminary estimates** of the universal anomaly ψ for elliptic and
+//!   hyperbolic orbits ([`prelim_elliptic`](crate::kepler::prelim_elliptic), [`prelim_hyperbolic`](crate::kepler::prelim_hyperbolic),
+//!   dispatched by [`prelim_kepuni`](crate::kepler::UniversalKeplerParams::prelim_kepuni)),
+//! - **Universal Kepler solvers** returning ψ and `(s0, s1, s2, s3)`:
+//!   Newton–Raphson ([`solve_kepuni`](crate::kepler::solve_kepuni)), Brent–Dekker, or Newton with
+//!   Brent–Dekker fallback, selected by [`SolverKind`](crate::kepler::SolverKind),
+//! - **State propagation** [`propagate_universal`](crate::kepler::propagate_universal), and its variants returning the
+//!   analytical state transition matrix
+//!   ([`propagate_universal_with_stm`](crate::kepler::propagate_universal_with_stm),
+//!   [`propagate_universal_with_position_partials`](crate::kepler::propagate_universal_with_position_partials)),
+//! - A **velocity correction** routine [`velocity_correction`](crate::kepler::velocity_correction) that computes
+//!   `(v₂_corrected, f, g)` from two position vectors and an initial velocity.
 //!
 //! ## Units & Conventions
 //! ----------------------
 //! - Distance: **AU**
 //! - Time: **days**
 //! - Velocity: **AU/day**
-//! - Gravitational parameter: `μ = GM = GAUSS_GRAV²` (AU³/day²)
+//! - Gravitational parameter: `μ = GAUSS_GRAV²` (AU³/day²)
 //! - Angles: **radians** (normalized with [`principal_angle`](crate::kepler::principal_angle))
-//! - Energy parameter: `alpha = 2 * (v²/2 − μ/r)`
+//! - Energy parameter: `α = (v₀² − 2μ/r₀) / μ = 2E/μ = −1/a` (1/AU), where `E`
+//!   is the specific orbital energy and `a` the semi-major axis. `α < 0` for
+//!   ellipses, `α > 0` for hyperbolas.
+//! - Radial-velocity proxy: `σ₀ = (r₀ · v₀) / √μ` (AU^½).
+//! - Universal anomaly: `ψ` (AU^½).
 //!
 //! The module uses `nalgebra::Vector3<f64>` for state vectors.
 //!
 //! ## Mathematical Background
 //! --------------------------
-//! Universal Kepler’s equation is written with the generalized Stumpff
-//! functions (here denoted `s0..s3`):
+//! The Stumpff-like functions are the series
 //!
 //! ```text
-//! r₀ s₁(ψ, α) + σ₀ s₂(ψ, α) + μ s₃(ψ, α) = Δt
-//! with   σ₀ = r₀·ṙ₀ / r₀ = x₀·v₀
-//! and    α = 2E  (twice specific orbital energy).
+//! s_k(ψ, α) = Σ_{j ≥ 0} α^j ψ^(k+2j) / (k+2j)!
 //! ```
 //!
-//! The invariants that must hold for any `(ψ, α)` are:
+//! They satisfy, for any `(ψ, α)`,
 //!
 //! ```text
-//! s₀ = 1 + α s₂
-//! s₁ = ψ + α s₃
+//! s₀ = 1 + α s₂        s₁ = ψ + α s₃        ds_k/dψ = s_(k−1)
 //! ```
 //!
-//! Once ψ is known, the Lagrange coefficients for the f–g solution are:
+//! The universal Kepler equation for a time of flight `Δt` reads
 //!
 //! ```text
-//! f = 1 − (μ/r₀) s₂   ,   g = Δt − μ s₃
+//! r₀ s₁(ψ, α) + σ₀ s₂(ψ, α) + s₃(ψ, α) = √μ Δt
 //! ```
 //!
-//! which are used in [`velocity_correction`](crate::kepler::velocity_correction).
+//! Once ψ is known, the propagated distance and the Lagrange coefficients are
+//!
+//! ```text
+//! r₁ = r₀ s₀ + σ₀ s₁ + s₂
+//! f  = 1 − s₂ / r₀          g  = Δt − s₃ / √μ = (r₀ s₁ + σ₀ s₂) / √μ
+//! ḟ  = −√μ s₁ / (r₀ r₁)     ġ  = 1 − s₂ / r₁
+//! ```
+//!
+//! and `r₁ = f r₀ + g v₀`, `v₁ = ḟ r₀ + ġ v₀`.
 //!
 //! ## Numerical Strategy
 //! ---------------------
 //! - [`s_funct`](crate::kepler::s_funct) evaluates `(s0..s3)` either by **power series** when
-//!   `|β| = |α ψ²|` is small, or by **half‑angle reduction + duplication**
+//!   `|β| = |α ψ²|` is small, or by **half-angle reduction + duplication**
 //!   when `|β|` is large, to avoid divergence.
-//! - [`prelim_elliptic`](crate::kepler::prelim_elliptic) and [`prelim_hyperbolic`](crate::kepler::prelim_hyperbolic) build robust initial guesses
-//!   for ψ from the classical eccentric/hyperbolic anomalies (`u`, `F`) with
-//!   Newton steps and sign handling from the radial motion (`sig0`).
-//! - [`solve_kepuni`](crate::kepler::solve_kepuni) refines ψ with **Newton–Raphson**, includes sign‑change
+//! - [`prelim_elliptic`](crate::kepler::prelim_elliptic) and [`prelim_hyperbolic`](crate::kepler::prelim_hyperbolic) build initial guesses
+//!   for ψ from the classical eccentric/hyperbolic anomalies, with Newton
+//!   steps and sign handling from the radial motion (`σ₀`).
+//! - [`solve_kepuni`](crate::kepler::solve_kepuni) refines ψ with **Newton–Raphson**, includes sign-change
 //!   damping, and rejects obviously unstable configurations.
-//! - **Parabolic (`alpha = 0`)** motion is **not supported** here and returns
-//!   `None`; treat it with a dedicated routine if needed.
+//! - **Parabolic motion (`α = 0`)** is **not supported**.
 //!
 //! ## API Overview
 //! ---------------
-//! - [`OrbitType`](crate::kepler::OrbitType): classify orbit from `alpha`.
-//! - [`UniversalKeplerParams`](crate::kepler::UniversalKeplerParams): bundle of inputs `(dt, r0, sig0, mu, alpha, e0)`.
-//! - [`s_funct`](crate::kepler::s_funct): compute `(s0, s1, s2, s3)` and satisfy `s0 = 1 + α s2`, `s1 = ψ + α s3`.
+//! - [`OrbitType`](crate::kepler::OrbitType): classify orbit from `α`.
+//! - [`UniversalKeplerParams`](crate::kepler::UniversalKeplerParams): bundle of inputs `(dt, r0, sig0, mu, alpha, e0)` and solver choice.
+//! - [`s_funct`](crate::kepler::s_funct): compute `(s0, s1, s2, s3)`.
 //! - [`principal_angle`](crate::kepler::principal_angle), [`angle_diff`](crate::kepler::angle_diff): angle normalization helpers.
-//! - [`prelim_kepuni`](crate::kepler::UniversalKeplerParams::prelim_kepuni): dispatch to [`prelim_elliptic`](crate::kepler::prelim_elliptic) / [`prelim_hyperbolic`](crate::kepler::prelim_hyperbolic) for ψ guess.
-//! - [`solve_kepuni`](crate::kepler::solve_kepuni): universal Kepler solver → `(ψ, s0, s1, s2, s3)`.
+//! - [`prelim_kepuni`](crate::kepler::UniversalKeplerParams::prelim_kepuni): dispatch to [`prelim_elliptic`](crate::kepler::prelim_elliptic) / [`prelim_hyperbolic`](crate::kepler::prelim_hyperbolic) for a ψ guess.
+//! - [`solve_kepuni`](crate::kepler::solve_kepuni): Newton–Raphson universal Kepler solver → [`UniversalKeplerSolution`](crate::kepler::UniversalKeplerSolution).
 //! - [`velocity_correction`](crate::kepler::velocity_correction): apply f–g to update velocity `(v₂_corrected, f, g)`.
 //! - [`propagate_universal`](crate::kepler::propagate_universal): propagate a Cartesian state `(r, v)` between two epochs.
 //! - [`propagate_universal_with_stm`](crate::kepler::propagate_universal_with_stm): same propagation, plus the analytical 6×6 state transition matrix `∂(r₁, v₁)/∂(r₀, v₀)`.
@@ -83,43 +95,52 @@
 //!
 //! ## Error Handling
 //! -----------------
-//! - Parabolic case (`alpha = 0`) returns `None` from the preliminary/solver routines.
-//! - [`velocity_correction`](crate::kepler::velocity_correction) returns `Result<… , OutfitError>` and can fail when:
+//! - The low-level routines [`prelim_kepuni`](crate::kepler::UniversalKeplerParams::prelim_kepuni) and
+//!   [`solve_kepuni`](crate::kepler::solve_kepuni) return `None` for a parabolic orbit (`α = 0`) or
+//!   when they do not converge.
+//! - [`UniversalKeplerParams::solve`](crate::kepler::UniversalKeplerParams::solve) and the propagation functions
+//!   return `Result<…, OutfitError>`; they fail on a parabolic orbit, a
+//!   non-converging solver, a zero initial position or a degenerate
+//!   propagated distance.
+//! - [`velocity_correction`](crate::kepler::velocity_correction) returns `Result<…, OutfitError>` and can fail when:
 //!   - the upstream [`eccentricity_control`](crate::orb_elem::eccentricity_control) rejects the orbit (e.g., zero angular momentum,
 //!     perihelion/eccentricity bounds), or
-//!   - [`solve_kepuni`](crate::kepler::solve_kepuni) does not converge.
+//!   - the universal Kepler solver does not converge.
 //!
 //! ## Testing & Invariants
 //! -----------------------
 //! The test suite covers:
 //! - **Analytical limits:** `α = 0`, `ψ = 0`, symmetry in `ψ`,
 //! - **Large |β|** branch consistency,
-//! - **Residual checks:** `r₀ s₁ + σ₀ s₂ + μ s₃ − Δt ≈ 0`,
-//! - **Property‑based tests** over wide parameter ranges,
+//! - **Residual checks:** `r₀ s₁ + σ₀ s₂ + s₃ − √μ Δt ≈ 0`,
+//! - **Conservation laws** (energy, angular momentum, Lagrange identity) and
+//!   round trips of the propagation,
+//! - **State transition matrix** against finite differences, composition,
+//!   inverse and symplecticity,
+//! - **Property-based tests** over wide parameter ranges,
 //! - **“Real data”** vectors to guard against regressions.
 //!
 //! ## Performance Notes
 //! --------------------
-//! - The routines are allocation‑free and deterministic in `f64`.
-//! - Tolerances default to `𝒪(ε)` with small safety factors; tune via the
-//!   `contr`/`convergency` parameters when necessary.
+//! - The routines are allocation-free and deterministic in `f64`.
+//! - Tolerances default to `𝒪(ε)` with small safety factors; tune via
+//!   [`SolverParams::convergency`](crate::kepler::SolverParams::convergency) when necessary.
 //! - For extremely large time steps or highly hyperbolic cases, consider
 //!   scaling states and/or tightening tolerances.
 //!
 //! ## Examples
 //! -----------
 //! ### Solve universal Kepler for ψ and Stumpff functions
-//! ```rust, no_run
-//! use nalgebra::Vector3;
+//! ```rust
 //! use outfit::kepler::{UniversalKeplerParams, solve_kepuni, UniversalKeplerSolution, SolverType};
 //!
 //! let params = UniversalKeplerParams {
 //!     dt: 0.25,          // days
 //!     r0: 1.0,           // AU
-//!     sig0: 0.0,         // AU/day
+//!     sig0: 0.0,         // (r0 · v0) / sqrt(mu), AU^1/2
 //!     mu: 0.00029591220828559115, // GAUSS_GRAV^2
-//!     alpha: -1.0,       // elliptic
-//!     e0: 0.1,
+//!     alpha: -1.0,       // -1/a: elliptic, a = 1 AU
+//!     e0: 0.0,           // r0 = a and sig0 = 0: circular orbit
 //!     solver_type: SolverType::default()
 //! };
 //!
@@ -154,6 +175,9 @@
 
 mod angles;
 mod brent_dekker_solver;
+mod initial_state;
+mod kepler_equation;
+mod lagrange;
 mod newton_solver;
 mod orbit_type;
 mod params;
@@ -161,6 +185,8 @@ mod prelim_kepler;
 mod propagation;
 mod state_transition;
 mod stumpff;
+#[cfg(test)]
+mod test_fixtures;
 mod universal_kepler_solution;
 mod velocity;
 

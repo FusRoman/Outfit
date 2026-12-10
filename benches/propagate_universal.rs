@@ -35,8 +35,7 @@
 use criterion::{black_box, criterion_group, criterion_main, Criterion};
 use nalgebra::Vector3;
 use outfit::kepler::{
-    prelim_elliptic, prelim_hyperbolic, s_funct, ParabolicPrelimMethod, SolverKind, SolverParams,
-    SolverType, UniversalKeplerParams,
+    prelim_elliptic, prelim_hyperbolic, s_funct, SolverKind, SolverType, UniversalKeplerParams,
 };
 use outfit::kepler::{propagate_universal_with_position_partials, propagate_universal_with_stm};
 use outfit::{kepler::propagate_universal, GAUSS_GRAV};
@@ -44,15 +43,12 @@ use outfit::{kepler::propagate_universal, GAUSS_GRAV};
 /// Reference MJD epoch (arbitrary; only `dt` matters for two-body dynamics).
 const T0: f64 = 60000.0;
 
+/// Newton–Raphson with Brent–Dekker fallback, default settings (tolerance
+/// 100 ε, no warm start).
 fn default_solver_type() -> SolverType {
     SolverType {
         kind: SolverKind::Auto,
-        params: SolverParams {
-            convergency: 2.220446049250313e-14,
-            psi_guess: None,
-            max_iter_prelim_kepuni: 20,
-            parabolic_solving_method: ParabolicPrelimMethod::Cardano,
-        },
+        ..SolverType::default()
     }
 }
 

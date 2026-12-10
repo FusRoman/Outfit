@@ -3,11 +3,11 @@
 use nalgebra::Vector3;
 
 use crate::constants::GAUSS_GRAV_SQUARED;
+use crate::kepler::initial_state::InitialStateScalars;
+use crate::kepler::lagrange::LagrangeCoefficients;
 use crate::kepler::params::{SolverParams, SolverType};
 use crate::orb_elem::eccentricity_control;
 use crate::outfit_errors::OutfitError;
-
-use super::params::UniversalKeplerParams;
 
 /// Apply velocity correction using Lagrange f–g coefficients.
 ///
@@ -102,55 +102,44 @@ pub fn velocity_correction_with_guess(
     eps: f64,
 ) -> Result<(Vector3<f64>, f64, f64, f64), OutfitError> {
     let gravitational_parameter = GAUSS_GRAV_SQUARED;
-    let radius_at_t2 = x2.norm();
-    let radial_velocity_proxy_at_t2 = x2.dot(v2) / gravitational_parameter.sqrt();
 
     // Quick reject: near-zero angular momentum means rectilinear, unstable motion.
     reject_if_angular_momentum_is_degenerate(x2, v2)?;
 
-    // Step 1: validate eccentricity and compute the initial orbital energy.
-    let (_, eccentricity, _, specific_orbital_energy) = eccentricity_control(
-        x2, v2, peri_max, ecc_max,
-    )
-    .ok_or(OutfitError::VelocityCorrectionError(
-        "Eccentricity control rejected the candidate orbit".into(),
-    ))?;
+    // Step 1: validate eccentricity and perihelion bounds.
+    let (_, eccentricity, _, _) = eccentricity_control(x2, v2, peri_max, ecc_max).ok_or(
+        OutfitError::VelocityCorrectionError(
+            "Eccentricity control rejected the candidate orbit".into(),
+        ),
+    )?;
 
-    // Step 2: pack parameters for the universal Kepler solver.
-    // `alpha` uses the reciprocal semi-major-axis convention (alpha = -1/a =
-    // 2E/mu) expected by the Stumpff engine, not the raw vis-viva `2E` —
-    // dividing by `mu` here is what keeps `alpha` and the Lagrange
-    // coefficients below (which carry no explicit `mu` factor) consistent.
-    let params = UniversalKeplerParams {
-        dt,
-        r0: radius_at_t2,
-        sig0: radial_velocity_proxy_at_t2,
-        mu: gravitational_parameter,
-        alpha: 2.0 * specific_orbital_energy / gravitational_parameter,
-        e0: eccentricity,
-        solver_type: SolverType {
-            params: SolverParams {
-                convergency: eps,
-                psi_guess: chi_guess,
-                ..Default::default()
-            },
+    // Step 2: solve the universal Kepler equation from the state at t2
+    // (with optional chi warm-start).
+    let scalars_at_t2 = InitialStateScalars::from_state(x2, v2, gravitational_parameter);
+    let solver_type = SolverType {
+        params: SolverParams {
+            convergency: eps,
+            psi_guess: chi_guess,
             ..Default::default()
         },
+        ..Default::default()
     };
+    let kepler_solution = scalars_at_t2
+        .kepler_params(dt, eccentricity, gravitational_parameter, solver_type)
+        .solve()?;
 
-    // Step 3: solve the universal Kepler equation (with optional chi warm-start).
-    let kepler_solution = params.solve()?;
-
-    let (_, _, s2, s3) = kepler_solution.as_raw_stumpff();
-
-    // Step 4: compute the Lagrange coefficients f and g.
-    let f_coefficient = 1.0 - s2 / radius_at_t2;
-    let g_coefficient = dt - s3 / gravitational_parameter.sqrt();
+    // Step 3: Lagrange coefficients f and g.
+    let f_coefficient = LagrangeCoefficients::f_coefficient(&scalars_at_t2, &kepler_solution);
+    let g_coefficient = LagrangeCoefficients::g_from_time_of_flight(
+        &kepler_solution,
+        dt,
+        gravitational_parameter.sqrt(),
+    );
 
     // Guard against an ill-conditioned g (division instability).
     reject_if_lagrange_g_is_unstable(g_coefficient, dt)?;
 
-    // Step 5: correct the velocity vector via the Lagrange f-g relation.
+    // Step 4: correct the velocity vector via the Lagrange f-g relation.
     let corrected_velocity = lagrange_corrected_velocity(x1, x2, f_coefficient, g_coefficient);
 
     Ok((

@@ -29,9 +29,10 @@
 /// These functions unify trigonometric and hyperbolic functions through the
 /// energy parameter $\alpha$ via the substitution $\beta = \alpha \psi^2$:
 ///
-/// $$s_n(\psi, \alpha) = \psi^n \cdot c_n(\alpha \psi^2)$$
+/// $$s_n(\psi, \alpha) = \sum_{j=0}^{\infty} \frac{\alpha^j \psi^{n+2j}}{(n+2j)!}
+///   = \psi^n \cdot c_n(-\alpha \psi^2)$$
 ///
-/// where $c_n$ are the Stumpff functions defined by:
+/// where $c_n$ are the classical Stumpff functions:
 ///
 /// $$c_n(x) = \sum_{k=0}^{\infty} \frac{(-x)^k}{(n + 2k)!}$$
 ///
@@ -46,33 +47,40 @@
 ///
 /// The differentiation chain with respect to $\psi$:
 ///
-/// $$\frac{d s_3}{d\psi} = s_2, \qquad \frac{d s_2}{d\psi} = s_1, \qquad \frac{d s_1}{d\psi} = s_0$$
+/// $$\frac{d s_3}{d\psi} = s_2, \qquad \frac{d s_2}{d\psi} = s_1, \qquad \frac{d s_1}{d\psi} = s_0,
+///   \qquad \frac{d s_0}{d\psi} = \alpha s_1$$
 ///
-/// which directly yields the residual derivative:
+/// which directly yields the derivative of the Kepler residual
+/// $K(\psi) = r_0 s_1 + \sigma_0 s_2 + s_3 - \sqrt{\mu}\,\Delta t$:
 ///
-/// $$f'(\psi) = r_0 \cdot s_0 + \sigma_0 \cdot s_1 + s_2$$
+/// $$K'(\psi) = r_0 \cdot s_0 + \sigma_0 \cdot s_1 + s_2 = r_1$$
 ///
 /// ## Role of each $s_n$ in orbit propagation
 ///
-/// The Stumpff functions appear in the **Lagrange coefficients** $f$ and $g$,
-/// which propagate position and velocity from epoch $t_0$ to $t_0 + \Delta t$:
+/// The Stumpff functions give the propagated distance $r_1$ and the
+/// **Lagrange coefficients**, which propagate position and velocity from
+/// epoch $t_0$ to $t_0 + \Delta t$:
 ///
-/// $$\vec{r}(t) = f \cdot \vec{r}_0 + g \cdot \vec{v}_0$$
-/// $$\vec{v}(t) = \dot{f} \cdot \vec{r}_0 + \dot{g} \cdot \vec{v}_0$$
+/// $$\vec{r}(t) = f \cdot \vec{r}_0 + g \cdot \vec{v}_0, \qquad
+///   \vec{v}(t) = \dot{f} \cdot \vec{r}_0 + \dot{g} \cdot \vec{v}_0$$
 ///
-/// | Field | Stumpff analog | Role in propagation |
-/// |---|---|---|
-/// | `cos_like` ($s_0$) | $\cos$ / $\cosh$ | Lagrange coefficient $f$ and $\dot{g}$ |
-/// | `sin_like` ($s_1$) | $\sin/\omega$ / $\sinh/\omega$ | Lagrange coefficient $g$ (units of time) |
-/// | `one_minus_cos_like` ($s_2$) | $(1-\cos)/\alpha$ | Lagrange coefficient $\dot{f}$ |
-/// | `time_integral` ($s_3$) | time-of-flight kernel | Carries $\Delta t$ in the Kepler equation |
+/// $$r_1 = r_0 s_0 + \sigma_0 s_1 + s_2, \quad
+///   f = 1 - \frac{s_2}{r_0}, \quad g = \Delta t - \frac{s_3}{\sqrt{\mu}}, \quad
+///   \dot f = -\frac{\sqrt{\mu}\, s_1}{r_0 r_1}, \quad \dot g = 1 - \frac{s_2}{r_1}$$
+///
+/// | Field | Stumpff analog | Units | Appears in |
+/// |---|---|---|---|
+/// | `cos_like` ($s_0$) | $\cos$ / $\cosh$ | none | $r_1$ |
+/// | `sin_like` ($s_1$) | $\sin$ / $\sinh$, scaled | AU$^{1/2}$ | $r_1$, $\dot f$ |
+/// | `one_minus_cos_like` ($s_2$) | $1 - \cos$ / $\cosh - 1$, scaled | AU | $r_1$, $f$, $\dot g$ |
+/// | `time_integral` ($s_3$) | time-of-flight kernel | AU$^{3/2}$ | Kepler equation, $g$ |
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct UniversalKeplerSolution {
-    /// Universal anomaly $\psi$ (rad, generalized units).
+    /// Universal anomaly $\psi$ (AU$^{1/2}$).
     ///
     /// The root of the universal Kepler equation:
     ///
-    /// $$f(\psi) = r_0 \cdot s_1 + \sigma_0 \cdot s_2 + s_3 - \sqrt{\mu} \cdot \Delta t = 0$$
+    /// $$K(\psi) = r_0 \cdot s_1 + \sigma_0 \cdot s_2 + s_3 - \sqrt{\mu} \cdot \Delta t = 0$$
     pub universal_anomaly: f64,
 
     /// $s_0(\psi, \alpha)$ — cosine-like Stumpff function.
@@ -80,34 +88,34 @@ pub struct UniversalKeplerSolution {
     /// Reduces to $\cos\!\sqrt{-\alpha}\,\psi$ (elliptic) or
     /// $\cosh\!\sqrt{\alpha}\,\psi$ (hyperbolic).
     ///
-    /// Appears in the Lagrange coefficients $f$ and $\dot{g}$.
+    /// Appears in the propagated distance $r_1$.
     pub cos_like: f64,
 
-    /// $s_1(\psi, \alpha)$ — sine-like Stumpff function (units: $\text{length}^{1/2}$).
+    /// $s_1(\psi, \alpha)$ — sine-like Stumpff function (AU$^{1/2}$).
     ///
     /// Reduces to $\sin\!\sqrt{-\alpha}\,\psi\,/\sqrt{-\alpha}$ (elliptic) or
     /// $\sinh\!\sqrt{\alpha}\,\psi\,/\sqrt{\alpha}$ (hyperbolic).
     ///
-    /// Appears in the Lagrange coefficient $g$.
+    /// Appears in $r_1$ and in the Lagrange coefficient $\dot{f}$.
     pub sin_like: f64,
 
-    /// $s_2(\psi, \alpha)$ — $(1 - \cos)$-like Stumpff function (units: $\text{length}$).
+    /// $s_2(\psi, \alpha)$ — $(1 - \cos)$-like Stumpff function (AU).
     ///
     /// Reduces to $(1 - \cos\!\sqrt{-\alpha}\,\psi)\,/(-\alpha)$ (elliptic) or
     /// $(\cosh\!\sqrt{\alpha}\,\psi - 1)\,/\alpha$ (hyperbolic).
     ///
-    /// Appears in the Lagrange coefficient $\dot{f}$.
+    /// Appears in $r_1$ and in the Lagrange coefficients $f$ and $\dot{g}$.
     pub one_minus_cos_like: f64,
 
     /// $s_3(\psi, \alpha)$ — time-of-flight kernel Stumpff function
-    /// (units: $\text{length}^{3/2} \cdot \text{time}^{-1}$).
+    /// (AU$^{3/2}$).
     ///
     /// Reduces to $(\sqrt{-\alpha}\,\psi - \sin\!\sqrt{-\alpha}\,\psi)\,/(-\alpha)^{3/2}$
     /// (elliptic) or $(\sinh\!\sqrt{\alpha}\,\psi - \sqrt{\alpha}\,\psi)\,/\alpha^{3/2}$
     /// (hyperbolic).
     ///
-    /// This is the dominant term carrying the time of flight $\Delta t$ in the
-    /// Kepler equation.
+    /// It carries the time of flight in the Kepler equation and gives the
+    /// Lagrange coefficient $g = \Delta t - s_3 / \sqrt{\mu}$.
     pub time_integral: f64,
 }
 

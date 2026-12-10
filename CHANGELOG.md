@@ -25,8 +25,46 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 - `propagate_universal` now delegates to an internal
   `propagate_universal_detailed`, which also exposes the intermediate
-  quantities needed by the derivatives. Its outputs are unchanged bit for
-  bit, which a new regression test pins.
+  quantities needed by the derivatives. A new regression test pins its
+  outputs bit for bit.
+- **Shared building blocks in `kepler`** (internal, no public API change)
+  - `InitialStateScalars` computes `(r0, σ0, α)` and the eccentricity of a
+    state once for `propagate_universal`, `velocity_correction` and the state
+    transition matrix.
+  - `LagrangeCoefficients` holds the formulas of `f, g, ḟ, ġ` and of the
+    propagated distance `r1`.
+  - `UniversalKeplerParams::kepler_residual` is the single evaluation of the
+    universal Kepler residual and its derivative, used by the Newton–Raphson
+    and Brent–Dekker solvers.
+  - `velocity_correction` now takes `α` from `InitialStateScalars` instead of
+    `2E/μ`; all IOD and differential-correction reference results are
+    unchanged bit for bit.
+- **Tests**
+  - `src/kepler/propagation.rs` is split into `propagation/mod.rs` and one
+    test file per family (`real_data`, `bit_exact`, `edge_cases`,
+    `invariants`).
+  - Shared test fixtures (`kepler::test_fixtures`): reference solver
+    configuration, reference epoch, and test states built from orbital
+    elements, replacing six copies of the solver configuration.
+
+### Fixed
+
+- **Preliminary hyperbolic Kepler solve ran all its iterations**
+  - `solve_hyperbolic_kepler_equation` tested the hyperbolic anomaly itself
+    instead of the size of its Newton update against the tolerance, so it
+    almost never stopped early. A hyperbolic `propagate_universal` is about
+    3.5 times faster (761 ns → 215 ns in the `hyperbolic` scenario of the
+    benchmark).
+  - The root found by the main solver is unchanged; only its starting value
+    differs. In the benchmark scenarios, only the nearly parabolic
+    hyperbolic case moved, by one unit in the last place on `g`, `ḟ` and `ψ`.
+- **Documentation of the `kepler` module**
+  - The energy parameter is documented everywhere as `α = (v² − 2μ/r)/μ =
+    −1/a`, as used by the code, instead of `α = 2E`; the Kepler equation and
+    the Lagrange coefficients are written without the spurious `μ` factors.
+  - Corrected units and roles of `s0 … s3` in `UniversalKeplerSolution`, the
+    relation with the classical Stumpff functions (`s_n = ψⁿ c_n(−αψ²)`),
+    and the arguments and return value of `propagate_universal`.
 
 ## [5.0.2] - 2026-11-03
 

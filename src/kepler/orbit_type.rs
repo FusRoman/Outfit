@@ -2,11 +2,15 @@
 
 /// Classifies the orbital regime based on the sign of the energy parameter `alpha`.
 ///
-/// The parameter `alpha` is defined as:
+/// The parameter `alpha` is the reciprocal semi-major axis used throughout
+/// the universal-variable formulation:
 ///
 /// ```text
-/// alpha = 2 * specific_orbital_energy = 2 * (v²/2 - μ/r)
+/// alpha = (v² − 2μ/r) / μ = 2E/μ = −1/a
 /// ```
+///
+/// where `E` is the specific orbital energy. Only its sign matters here, and
+/// it is the sign of `E`.
 ///
 /// Depending on its value:
 /// - **Elliptic** (`alpha < 0`) – Closed orbit, bounded motion.
@@ -29,7 +33,8 @@ impl OrbitType {
     /// Determine the [`OrbitType`](crate::kepler::OrbitType) from a given value of `alpha`.
     ///
     /// # Arguments
-    /// * `alpha` – Twice the specific orbital energy.
+    /// * `alpha` – Energy parameter `−1/a` (any quantity with the sign of the
+    ///   specific orbital energy gives the same classification).
     ///
     /// # Returns
     /// * `OrbitType::Elliptic` if `alpha < 0`

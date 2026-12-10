@@ -17,6 +17,8 @@
 
 use nalgebra::{Matrix3x6, Vector3};
 
+use crate::kepler::initial_state::InitialStateScalars;
+
 /// Row index of $r_0$ in the scalar Jacobian.
 pub(crate) const RADIUS_ROW: usize = 0;
 /// Row index of $\sigma_0$ in the scalar Jacobian.
@@ -24,62 +26,65 @@ pub(crate) const RADIAL_VELOCITY_PROXY_ROW: usize = 1;
 /// Row index of $\alpha$ in the scalar Jacobian.
 pub(crate) const ENERGY_PARAMETER_ROW: usize = 2;
 
-/// Jacobian $\partial(r_0, \sigma_0, \alpha) / \partial(\mathbf{r}_0, \mathbf{v}_0)$.
-///
-/// Arguments
-/// ---------
-/// * `position` – Initial position $\mathbf{r}_0$ (AU).
-/// * `velocity` – Initial velocity $\mathbf{v}_0$ (AU/day).
-/// * `radius` – $r_0 = \|\mathbf{r}_0\|$, already known to the caller.
-/// * `gravitational_parameter` – $\mu$ (AU³/day²).
-///
-/// Return
-/// ------
-/// * A $3 \times 6$ matrix whose rows are the gradients of $r_0$,
-///   $\sigma_0$ and $\alpha$ (see [`RADIUS_ROW`],
-///   [`RADIAL_VELOCITY_PROXY_ROW`], [`ENERGY_PARAMETER_ROW`]) and whose
-///   columns are $(x_0, y_0, z_0, \dot x_0, \dot y_0, \dot z_0)$.
-pub(crate) fn initial_scalars_jacobian(
-    position: &Vector3<f64>,
-    velocity: &Vector3<f64>,
-    radius: f64,
-    gravitational_parameter: f64,
-) -> Matrix3x6<f64> {
-    let sqrt_mu = gravitational_parameter.sqrt();
+impl InitialStateScalars {
+    /// Jacobian $\partial(r_0, \sigma_0, \alpha) / \partial(\mathbf{r}_0, \mathbf{v}_0)$.
+    ///
+    /// Arguments
+    /// ---------
+    /// * `position` – Initial position $\mathbf{r}_0$ (AU), from which `self`
+    ///   was computed.
+    /// * `velocity` – Initial velocity $\mathbf{v}_0$ (AU/day).
+    /// * `gravitational_parameter` – $\mu$ (AU³/day²).
+    ///
+    /// Return
+    /// ------
+    /// * A $3 \times 6$ matrix whose rows are the gradients of $r_0$,
+    ///   $\sigma_0$ and $\alpha$ (see [`RADIUS_ROW`],
+    ///   [`RADIAL_VELOCITY_PROXY_ROW`], [`ENERGY_PARAMETER_ROW`]) and whose
+    ///   columns are $(x_0, y_0, z_0, \dot x_0, \dot y_0, \dot z_0)$.
+    pub(crate) fn jacobian(
+        &self,
+        position: &Vector3<f64>,
+        velocity: &Vector3<f64>,
+        gravitational_parameter: f64,
+    ) -> Matrix3x6<f64> {
+        let radius = self.radius;
+        let sqrt_mu = gravitational_parameter.sqrt();
 
-    let radius_wrt_position = position / radius;
-    let proxy_wrt_position = velocity / sqrt_mu;
-    let proxy_wrt_velocity = position / sqrt_mu;
-    let energy_wrt_position = position * (2.0 / (radius * radius * radius));
-    let energy_wrt_velocity = velocity * (2.0 / gravitational_parameter);
+        let radius_wrt_position = position / radius;
+        let proxy_wrt_position = velocity / sqrt_mu;
+        let proxy_wrt_velocity = position / sqrt_mu;
+        let energy_wrt_position = position * (2.0 / (radius * radius * radius));
+        let energy_wrt_velocity = velocity * (2.0 / gravitational_parameter);
 
-    let mut jacobian = Matrix3x6::zeros();
-    jacobian
-        .fixed_view_mut::<1, 3>(RADIUS_ROW, 0)
-        .copy_from(&radius_wrt_position.transpose());
-    jacobian
-        .fixed_view_mut::<1, 3>(RADIAL_VELOCITY_PROXY_ROW, 0)
-        .copy_from(&proxy_wrt_position.transpose());
-    jacobian
-        .fixed_view_mut::<1, 3>(RADIAL_VELOCITY_PROXY_ROW, 3)
-        .copy_from(&proxy_wrt_velocity.transpose());
-    jacobian
-        .fixed_view_mut::<1, 3>(ENERGY_PARAMETER_ROW, 0)
-        .copy_from(&energy_wrt_position.transpose());
-    jacobian
-        .fixed_view_mut::<1, 3>(ENERGY_PARAMETER_ROW, 3)
-        .copy_from(&energy_wrt_velocity.transpose());
-    jacobian
+        let mut jacobian = Matrix3x6::zeros();
+        jacobian
+            .fixed_view_mut::<1, 3>(RADIUS_ROW, 0)
+            .copy_from(&radius_wrt_position.transpose());
+        jacobian
+            .fixed_view_mut::<1, 3>(RADIAL_VELOCITY_PROXY_ROW, 0)
+            .copy_from(&proxy_wrt_position.transpose());
+        jacobian
+            .fixed_view_mut::<1, 3>(RADIAL_VELOCITY_PROXY_ROW, 3)
+            .copy_from(&proxy_wrt_velocity.transpose());
+        jacobian
+            .fixed_view_mut::<1, 3>(ENERGY_PARAMETER_ROW, 0)
+            .copy_from(&energy_wrt_position.transpose());
+        jacobian
+            .fixed_view_mut::<1, 3>(ENERGY_PARAMETER_ROW, 3)
+            .copy_from(&energy_wrt_velocity.transpose());
+        jacobian
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::GAUSS_GRAV;
+    use crate::constants::GAUSS_GRAV_SQUARED;
     use nalgebra::Vector6;
     use proptest::prelude::*;
 
-    const MU: f64 = GAUSS_GRAV * GAUSS_GRAV;
+    const MU: f64 = GAUSS_GRAV_SQUARED;
 
     /// Independent evaluation of $(r_0, \sigma_0, \alpha)$ from a 6-vector state.
     fn scalars_of(state: &Vector6<f64>) -> Vector3<f64> {
@@ -96,7 +101,7 @@ mod tests {
     fn jacobian_of(state: &Vector6<f64>) -> Matrix3x6<f64> {
         let position = state.fixed_rows::<3>(0).into_owned();
         let velocity = state.fixed_rows::<3>(3).into_owned();
-        initial_scalars_jacobian(&position, &velocity, position.norm(), MU)
+        InitialStateScalars::from_state(&position, &velocity, MU).jacobian(&position, &velocity, MU)
     }
 
     /// Central differences with a step of $10^{-6}$ times the norm of the

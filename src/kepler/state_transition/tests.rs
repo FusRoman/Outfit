@@ -5,11 +5,9 @@
 use nalgebra::{Matrix3, Matrix6, Vector3};
 use proptest::prelude::*;
 
-use super::test_support::{
-    arb_state, arb_time_of_flight, symplectic_unit, test_solver_type, ConicElements,
-    FiniteDifferenceStm, T0,
-};
+use super::test_support::{arb_state, arb_time_of_flight, symplectic_unit, FiniteDifferenceStm};
 use super::{propagate_universal_with_position_partials, propagate_universal_with_stm};
+use crate::kepler::test_fixtures::{reference_solver_type, ConicElements, T0};
 use crate::kepler::{propagate_universal, UniversalPropagResult};
 use crate::outfit_errors::OutfitError;
 use crate::GAUSS_GRAV;
@@ -93,7 +91,7 @@ fn scenarios() -> Vec<Scenario> {
 }
 
 fn stm(position: &Vector3<f64>, velocity: &Vector3<f64>, t0: f64, t1: f64) -> Matrix6<f64> {
-    propagate_universal_with_stm(position, velocity, t0, t1, test_solver_type())
+    propagate_universal_with_stm(position, velocity, t0, t1, reference_solver_type())
         .expect("propagation with STM should succeed")
         .stm
 }
@@ -213,7 +211,7 @@ fn composition_over_two_steps() {
         let t_end = T0 + scenario.time_of_flight;
 
         let first =
-            propagate_universal_with_stm(&position, &velocity, T0, t_mid, test_solver_type())
+            propagate_universal_with_stm(&position, &velocity, T0, t_mid, reference_solver_type())
                 .expect("first step should succeed");
         let second = stm(&first.propagation.r1, &first.propagation.v1, t_mid, t_end);
         let direct = stm(&position, &velocity, T0, t_end);
@@ -237,7 +235,7 @@ fn backward_matrix_is_inverse_of_forward_matrix() {
         let t1 = T0 + scenario.time_of_flight;
 
         let forward =
-            propagate_universal_with_stm(&position, &velocity, T0, t1, test_solver_type())
+            propagate_universal_with_stm(&position, &velocity, T0, t1, reference_solver_type())
                 .expect("forward propagation should succeed");
         let backward = stm(&forward.propagation.r1, &forward.propagation.v1, t1, T0);
 
@@ -286,11 +284,11 @@ fn propagation_is_identical_to_propagate_universal() {
     for scenario in scenarios() {
         let (position, velocity) = scenario.state();
         let t1 = T0 + scenario.time_of_flight;
-        let plain = propagate_universal(&position, &velocity, T0, t1, test_solver_type())
+        let plain = propagate_universal(&position, &velocity, T0, t1, reference_solver_type())
             .expect("plain propagation should succeed");
 
         let with_stm =
-            propagate_universal_with_stm(&position, &velocity, T0, t1, test_solver_type())
+            propagate_universal_with_stm(&position, &velocity, T0, t1, reference_solver_type())
                 .expect("propagation with STM should succeed");
         assert_same_propagation(&with_stm.propagation, &plain);
 
@@ -299,7 +297,7 @@ fn propagation_is_identical_to_propagate_universal() {
             &velocity,
             T0,
             t1,
-            test_solver_type(),
+            reference_solver_type(),
         )
         .expect("propagation with position partials should succeed");
         assert_same_propagation(&with_partials.propagation, &plain);
@@ -317,7 +315,7 @@ fn position_partials_are_the_top_rows_of_the_stm() {
             &velocity,
             T0,
             t1,
-            test_solver_type(),
+            reference_solver_type(),
         )
         .expect("propagation with position partials should succeed")
         .position_partials;
@@ -330,7 +328,7 @@ fn zero_position_is_rejected_like_propagate_universal() {
     let position = Vector3::zeros();
     let velocity = Vector3::new(0.01, 0.0, 0.0);
     let result =
-        propagate_universal_with_stm(&position, &velocity, T0, T0 + 1.0, test_solver_type());
+        propagate_universal_with_stm(&position, &velocity, T0, T0 + 1.0, reference_solver_type());
     assert!(matches!(result, Err(OutfitError::DegenerateState(_))));
 
     let result = propagate_universal_with_position_partials(
@@ -338,7 +336,7 @@ fn zero_position_is_rejected_like_propagate_universal() {
         &velocity,
         T0,
         T0 + 1.0,
-        test_solver_type(),
+        reference_solver_type(),
     );
     assert!(matches!(result, Err(OutfitError::DegenerateState(_))));
 }
@@ -376,7 +374,7 @@ proptest! {
     ) {
         let t_mid = T0 + first_dt;
         let t_end = t_mid + second_dt;
-        let first = propagate_universal_with_stm(&position, &velocity, T0, t_mid, test_solver_type())
+        let first = propagate_universal_with_stm(&position, &velocity, T0, t_mid, reference_solver_type())
             .expect("first step should succeed");
         let second = stm(&first.propagation.r1, &first.propagation.v1, t_mid, t_end);
         let direct = stm(&position, &velocity, T0, t_end);
@@ -392,7 +390,7 @@ proptest! {
         dt in arb_time_of_flight(),
     ) {
         let t1 = T0 + dt;
-        let forward = propagate_universal_with_stm(&position, &velocity, T0, t1, test_solver_type())
+        let forward = propagate_universal_with_stm(&position, &velocity, T0, t1, reference_solver_type())
             .expect("forward propagation should succeed");
         let backward = stm(&forward.propagation.r1, &forward.propagation.v1, t1, T0);
 
@@ -418,9 +416,9 @@ proptest! {
         dt in arb_time_of_flight(),
     ) {
         let t1 = T0 + dt;
-        let plain = propagate_universal(&position, &velocity, T0, t1, test_solver_type())
+        let plain = propagate_universal(&position, &velocity, T0, t1, reference_solver_type())
             .expect("plain propagation should succeed");
-        let with_stm = propagate_universal_with_stm(&position, &velocity, T0, t1, test_solver_type())
+        let with_stm = propagate_universal_with_stm(&position, &velocity, T0, t1, reference_solver_type())
             .expect("propagation with STM should succeed");
         assert_same_propagation(&with_stm.propagation, &plain);
     }
@@ -433,7 +431,7 @@ proptest! {
         let t1 = T0 + dt;
         let full = stm(&position, &velocity, T0, t1);
         let partials =
-            propagate_universal_with_position_partials(&position, &velocity, T0, t1, test_solver_type())
+            propagate_universal_with_position_partials(&position, &velocity, T0, t1, reference_solver_type())
                 .expect("propagation with position partials should succeed")
                 .position_partials;
         prop_assert_eq!(partials, full.fixed_view::<3, 6>(0, 0).into_owned());

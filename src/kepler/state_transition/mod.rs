@@ -27,18 +27,17 @@ mod tests;
 
 use nalgebra::{Matrix3x6, Matrix6, Vector3};
 
+use crate::constants::GAUSS_GRAV_SQUARED;
 use crate::kepler::params::SolverType;
 use crate::kepler::propagation::{
     propagate_universal_detailed, DetailedUniversalPropagation, UniversalPropagResult,
 };
 use crate::outfit_errors::OutfitError;
-use crate::GAUSS_GRAV;
 
 use assembly::{
     lagrange_state_gradients, position_partials, stack_rows, velocity_partials,
-    LagrangeCoefficients, LagrangeStateGradients,
+    LagrangeStateGradients,
 };
-use initial_scalars::initial_scalars_jacobian;
 use lagrange_partials::lagrange_scalar_gradients;
 use stumpff_partials::ExtendedStumpff;
 
@@ -96,7 +95,7 @@ pub struct UniversalPropagPositionPartialsResult {
 /// ---------------------
 /// - Distance in AU, time in days, velocity in AU/day.
 /// - Gravitational parameter $\mu = k^2$, with $k$ the Gaussian
-///   gravitational constant [`GAUSS_GRAV`].
+///   gravitational constant [`GAUSS_GRAV`](crate::GAUSS_GRAV).
 /// - Rows and columns of $\Phi$ are ordered $(x, y, z, \dot x, \dot y, \dot z)$.
 /// - $\Delta t = t_1 - t_0$ may be negative (backward propagation).
 ///
@@ -255,12 +254,12 @@ pub fn propagate_universal_with_stm(
     solver_type: SolverType,
 ) -> Result<UniversalPropagStmResult, OutfitError> {
     let detailed = propagate_universal_detailed(position, velocity, t0, t1, solver_type)?;
-    let coefficients = lagrange_coefficients(&detailed.result);
+    let coefficients = &detailed.lagrange;
     let gradients = lagrange_gradients(position, velocity, &detailed);
 
     let stm = stack_rows(
-        &position_partials(&coefficients, &gradients, position, velocity),
-        &velocity_partials(&coefficients, &gradients, position, velocity),
+        &position_partials(coefficients, &gradients, position, velocity),
+        &velocity_partials(coefficients, &gradients, position, velocity),
     );
 
     Ok(UniversalPropagStmResult {
@@ -339,23 +338,12 @@ pub fn propagate_universal_with_position_partials(
     solver_type: SolverType,
 ) -> Result<UniversalPropagPositionPartialsResult, OutfitError> {
     let detailed = propagate_universal_detailed(position, velocity, t0, t1, solver_type)?;
-    let coefficients = lagrange_coefficients(&detailed.result);
     let gradients = lagrange_gradients(position, velocity, &detailed);
 
     Ok(UniversalPropagPositionPartialsResult {
-        position_partials: position_partials(&coefficients, &gradients, position, velocity),
+        position_partials: position_partials(&detailed.lagrange, &gradients, position, velocity),
         propagation: detailed.result,
     })
-}
-
-/// Lagrange coefficients as computed by the propagation.
-fn lagrange_coefficients(result: &UniversalPropagResult) -> LagrangeCoefficients {
-    LagrangeCoefficients {
-        f: result.f_lag,
-        g: result.g_lag,
-        f_dot: result.f_dot,
-        g_dot: result.g_dot,
-    }
 }
 
 /// Gradients of the Lagrange coefficients with respect to the initial
@@ -365,22 +353,19 @@ fn lagrange_gradients(
     velocity: &Vector3<f64>,
     detailed: &DetailedUniversalPropagation,
 ) -> LagrangeStateGradients {
-    let gravitational_parameter = GAUSS_GRAV * GAUSS_GRAV;
+    let gravitational_parameter = GAUSS_GRAV_SQUARED;
     let scalars = &detailed.initial_scalars;
 
-    let stumpff = ExtendedStumpff::from_low_order(
-        detailed.kepler_solution.universal_anomaly,
-        scalars.energy_parameter,
-        detailed.kepler_solution.as_raw_stumpff(),
-    );
+    let stumpff =
+        ExtendedStumpff::from_solution(&detailed.kepler_solution, scalars.energy_parameter);
     let scalar_gradients = lagrange_scalar_gradients(
         scalars,
         &stumpff,
         detailed.propagated_radius,
+        &detailed.lagrange,
         gravitational_parameter.sqrt(),
     );
-    let scalars_jacobian =
-        initial_scalars_jacobian(position, velocity, scalars.radius, gravitational_parameter);
+    let scalars_jacobian = scalars.jacobian(position, velocity, gravitational_parameter);
 
     lagrange_state_gradients(&scalar_gradients, &scalars_jacobian)
 }
