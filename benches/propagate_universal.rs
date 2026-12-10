@@ -15,7 +15,7 @@
 //!   `Auto`, to quantify the cost of the automatic fallback.
 //! * `propagate_universal/warm_start_chain` — a 20-step daily-cadence chain
 //!   (as a Kalman filter would run it), cold-started every step vs
-//!   warm-started from the previous `psy`.
+//!   warm-started from the previous `universal_anomaly`.
 //! * `kepler/components` — isolated cost of `prelim_kepuni` and `s_funct`,
 //!   the two functions called on every Newton/Brent-Dekker iteration.
 //! * `propagate_universal_with_stm/scenarios` and
@@ -309,7 +309,7 @@ fn bench_warm_start_chain(c: &mut Criterion) {
                 .expect("chain step should converge");
                 position = result.r1;
                 velocity = result.v1;
-                psi_guess = Some(result.psy);
+                psi_guess = Some(result.universal_anomaly);
                 t += STEP_DT;
             }
             black_box((position, velocity))

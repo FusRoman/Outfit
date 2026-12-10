@@ -10,26 +10,31 @@ use crate::kepler::universal_kepler_solution::UniversalKeplerSolution;
 use crate::outfit_errors::OutfitError;
 
 /// Output of the universal-variable two-body propagator.
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct UniversalPropagResult {
-    /// Propagated position vector (au).
+    /// Propagated position vector (AU).
     pub r1: Vector3<f64>,
-    /// Propagated velocity vector (au/day).
+    /// Propagated velocity vector (AU/day).
     pub v1: Vector3<f64>,
-    /// Lagrange coefficient $f$ such that $r_1 = f \cdot r_0 + g \cdot v_0$.
+    /// Lagrange coefficient $f$ such that $\mathbf{r}_1 = f\,\mathbf{r}_0 + g\,\mathbf{v}_0$
+    /// (dimensionless): $f = 1 - s_2 / r_0$.
     pub f_lag: f64,
-    /// Lagrange coefficient $g$ such that $r_1 = f \cdot r_0 + g \cdot v_0$.
+    /// Lagrange coefficient $g$ such that $\mathbf{r}_1 = f\,\mathbf{r}_0 + g\,\mathbf{v}_0$
+    /// (days): $g = (r_0 s_1 + \sigma_0 s_2) / \sqrt{\mu}$.
     pub g_lag: f64,
-    /// Time-derivative of $f$: $\dot{f} = -\frac{\sqrt{\mu}}{r_0 r_1} S_1$.
+    /// Time derivative of $f$ (1/day): $\dot f = -\sqrt{\mu}\, s_1 / (r_0 r_1)$.
     pub f_dot: f64,
-    /// Time-derivative of $g$: $\dot{g} = 1 - \frac{1}{r_1} S_2$.
+    /// Time derivative of $g$ (dimensionless): $\dot g = 1 - s_2 / r_1$.
     pub g_dot: f64,
     /// Universal anomaly $\psi$ (AU$^{1/2}$).
     ///
-    /// The root of the universal Kepler equation:
+    /// Root of the universal Kepler equation
     ///
-    /// $$f(\psi) = r_0 \cdot s_1 + \sigma_0 \cdot s_2 + s_3 - \sqrt{\mu} \cdot \Delta t = 0$$
-    pub psy: f64,
+    /// $$K(\psi) = r_0 s_1 + \sigma_0 s_2 + s_3 - \sqrt{\mu}\,\Delta t = 0.$$
+    ///
+    /// Passing it as `psi_guess` to a later propagation with a nearby
+    /// $\Delta t$ warm-starts the solver.
+    pub universal_anomaly: f64,
 }
 
 /// Propagate a Cartesian state vector using the universal-variable formulation.
@@ -194,7 +199,7 @@ pub(crate) fn propagate_universal_detailed(
             g_lag: lagrange.g,
             f_dot: lagrange.f_dot,
             g_dot: lagrange.g_dot,
-            psy: kepler_solution.universal_anomaly,
+            universal_anomaly: kepler_solution.universal_anomaly,
         },
         initial_scalars,
         kepler_solution,

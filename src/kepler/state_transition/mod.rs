@@ -42,7 +42,7 @@ use lagrange_partials::lagrange_scalar_gradients;
 use stumpff_partials::ExtendedStumpff;
 
 /// Propagated state together with the full state transition matrix.
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct UniversalPropagStmResult {
     /// Propagated state and Lagrange coefficients, identical to the output
     /// of [`propagate_universal`](crate::kepler::propagate_universal).
@@ -56,7 +56,7 @@ pub struct UniversalPropagStmResult {
 
 /// Propagated state together with the position rows of the state transition
 /// matrix.
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct UniversalPropagPositionPartialsResult {
     /// Propagated state and Lagrange coefficients, identical to the output
     /// of [`propagate_universal`](crate::kepler::propagate_universal).

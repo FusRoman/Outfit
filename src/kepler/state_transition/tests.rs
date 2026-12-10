@@ -108,7 +108,10 @@ fn assert_same_propagation(actual: &UniversalPropagResult, expected: &UniversalP
     assert_eq!(actual.g_lag.to_bits(), expected.g_lag.to_bits());
     assert_eq!(actual.f_dot.to_bits(), expected.f_dot.to_bits());
     assert_eq!(actual.g_dot.to_bits(), expected.g_dot.to_bits());
-    assert_eq!(actual.psy.to_bits(), expected.psy.to_bits());
+    assert_eq!(
+        actual.universal_anomaly.to_bits(),
+        expected.universal_anomaly.to_bits()
+    );
 }
 
 /// Deviation from symplecticity, $\|\Phi^\top J \Phi - J\|$, relative to

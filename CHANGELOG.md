@@ -4,6 +4,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+### Breaking
+
+- **`UniversalPropagResult.psy` renamed to `universal_anomaly`**
+  - Same value (the universal anomaly ψ, in AU^½), now under the name used by
+    `UniversalKeplerSolution`. Migration: replace `result.psy` with
+    `result.universal_anomaly`.
+  - `UniversalPropagResult`, `UniversalPropagStmResult` and
+    `UniversalPropagPositionPartialsResult` now derive `Clone`, `Copy` and
+    `PartialEq`.
+- **`velocity_correction` and `velocity_correction_with_guess` return a
+  `VelocityCorrection` struct**
+  - Fields: `velocity`, `f`, `g`, `universal_anomaly`. Both functions return
+    it; previously they returned the tuples `(v, f, g)` and `(v, f, g, ψ)`.
+  - Migration: `let (v, f, g, psi) = velocity_correction_with_guess(...)?;`
+    becomes `let c = velocity_correction_with_guess(...)?;`, then use
+    `c.velocity`, `c.f`, `c.g` and `c.universal_anomaly`.
+  - The warm-start argument of `velocity_correction_with_guess` is renamed
+    `psi_guess` (it was `chi_guess`); positional calls are unaffected.
+
 ### Added
 
 - **Analytical state transition matrix of the two-body problem**

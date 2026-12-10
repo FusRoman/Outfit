@@ -9,12 +9,34 @@ use crate::kepler::params::{SolverParams, SolverType};
 use crate::orb_elem::eccentricity_control;
 use crate::outfit_errors::OutfitError;
 
+/// Result of a Lagrange f–g velocity correction.
+///
+/// The corrected velocity satisfies
+/// $\mathbf{x}_1 = f\,\mathbf{x}_2 + g\,\mathbf{v}_2^{\text{corr}}$, where
+/// $f$ and $g$ are the Lagrange coefficients of the two-body motion from
+/// $t_2$ to $t_1$.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct VelocityCorrection {
+    /// Corrected velocity at $t_2$ (AU/day).
+    pub velocity: Vector3<f64>,
+    /// Lagrange coefficient $f$ (dimensionless).
+    pub f: f64,
+    /// Lagrange coefficient $g$ (days).
+    pub g: f64,
+    /// Universal anomaly $\psi$ (AU$^{1/2}$) solving the Kepler equation
+    /// over $\Delta t$.
+    ///
+    /// Passing it as `psi_guess` to the next correction over a nearby
+    /// $\Delta t$ warm-starts the solver.
+    pub universal_anomaly: f64,
+}
+
 /// Apply velocity correction using Lagrange f–g coefficients.
 ///
 /// This function refines the velocity vector `v2` of an orbiting body at a given epoch,
 /// using two-body dynamics in universal variables. It is a simplified wrapper around
-/// [`velocity_correction_with_guess`](crate::kepler::velocity_correction_with_guess) that does not provide a warm-start for the universal
-/// anomaly χ or a custom solver tolerance.
+/// [`velocity_correction_with_guess`](crate::kepler::velocity_correction_with_guess)
+/// without a warm-start for the universal anomaly $\psi$.
 ///
 /// Arguments
 /// ---------
@@ -24,12 +46,12 @@ use crate::outfit_errors::OutfitError;
 /// * `dt` – Time difference between epochs t₁ and t₂ (in days).
 /// * `peri_max` – Maximum acceptable perihelion distance for eccentricity control.
 /// * `ecc_max` – Maximum acceptable eccentricity for eccentricity control.
+/// * `eps` – Convergence tolerance of the universal Kepler solver.
 ///
 /// Return
 /// ------
-/// * `Ok((v2_corrected, f, g))` on success, where:
-///   - `v2_corrected` is the corrected velocity vector at t₂ (AU/day),
-///   - `f`, `g` are the Lagrange coefficients.
+/// * `Ok(VelocityCorrection)` on success: corrected velocity at t₂,
+///   Lagrange coefficients `f`, `g` and universal anomaly.
 /// * `Err(OutfitError::VelocityCorrectionError)` if eccentricity control fails
 ///   or the universal Kepler solver does not converge.
 ///
@@ -46,13 +68,8 @@ pub fn velocity_correction(
     peri_max: f64,
     ecc_max: f64,
     eps: f64,
-) -> Result<(Vector3<f64>, f64, f64), OutfitError> {
-    // Delegate to the more general implementation with warm-start capability,
-    // but here we pass `None` for both the χ guess and the solver tolerance
-    // to keep the legacy, minimal interface.
-    let (velocity_corrected, f, g, _) =
-        velocity_correction_with_guess(x1, x2, v2, dt, peri_max, ecc_max, None, eps)?;
-    Ok((velocity_corrected, f, g))
+) -> Result<VelocityCorrection, OutfitError> {
+    velocity_correction_with_guess(x1, x2, v2, dt, peri_max, ecc_max, None, eps)
 }
 
 /// Find corrected velocity using Lagrange f–g coefficients (configurable).
@@ -60,8 +77,7 @@ pub fn velocity_correction(
 /// This routine refines the velocity vector `v2` of a body at epoch `t₂` by
 /// combining two-body dynamics in universal variables with Lagrange’s f–g
 /// formulation. Compared to [`velocity_correction`](crate::kepler::velocity_correction), this version allows:
-/// - a custom solver tolerance for the universal Kepler equation,
-/// - an optional warm-start on the universal anomaly `χ`.
+/// an optional warm-start on the universal anomaly $\psi$.
 ///
 /// Arguments
 /// ---------
@@ -71,15 +87,14 @@ pub fn velocity_correction(
 /// * `dt` – Time difference t₂ − t₁ (days).
 /// * `peri_max` – Maximum perihelion distance for dynamic acceptability.
 /// * `ecc_max` – Maximum eccentricity for dynamic acceptability.
-/// * `chi_guess` – Optional warm-start for the universal variable `χ`.
-/// * `eps` – Optional solver tolerance; default is `1e3 × f64::EPSILON`.
+/// * `psi_guess` – Optional warm-start for the universal anomaly $\psi$
+///   (AU$^{1/2}$), typically the `universal_anomaly` of a previous correction.
+/// * `eps` – Convergence tolerance of the universal Kepler solver.
 ///
 /// Return
 /// ------
-/// * `Ok((v2_corrected, f, g, chi))` on success, where:
-///   - `v2_corrected` is the corrected velocity at t₂ (AU/day),
-///   - `f`, `g` are the Lagrange coefficients,
-///   - `chi` is the final universal anomaly (useful for warm-starts).
+/// * `Ok(VelocityCorrection)` on success: corrected velocity at t₂,
+///   Lagrange coefficients `f`, `g` and universal anomaly.
 /// * `Err(OutfitError::VelocityCorrectionError)` if:
 ///   - the eccentricity/energy check fails,
 ///   - the universal Kepler solver does not converge,
@@ -87,7 +102,7 @@ pub fn velocity_correction(
 ///
 /// See also
 /// --------
-/// * [`velocity_correction`](crate::kepler::velocity_correction) – Simpler wrapper without warm-start or tolerance control.
+/// * [`velocity_correction`](crate::kepler::velocity_correction) – Wrapper without warm-start.
 /// * [`eccentricity_control`](crate::orb_elem::eccentricity_control) – Validates eccentricity and angular momentum.
 /// * [`solve_kepuni_with_guess`](crate::kepler::solve_kepuni_with_guess) – Universal Kepler solver with warm-start support.
 #[allow(clippy::too_many_arguments)]
@@ -98,9 +113,9 @@ pub fn velocity_correction_with_guess(
     dt: f64,
     peri_max: f64,
     ecc_max: f64,
-    chi_guess: Option<f64>,
+    psi_guess: Option<f64>,
     eps: f64,
-) -> Result<(Vector3<f64>, f64, f64, f64), OutfitError> {
+) -> Result<VelocityCorrection, OutfitError> {
     let gravitational_parameter = GAUSS_GRAV_SQUARED;
 
     // Quick reject: near-zero angular momentum means rectilinear, unstable motion.
@@ -114,12 +129,12 @@ pub fn velocity_correction_with_guess(
     )?;
 
     // Step 2: solve the universal Kepler equation from the state at t2
-    // (with optional chi warm-start).
+    // (with optional warm-start).
     let scalars_at_t2 = InitialStateScalars::from_state(x2, v2, gravitational_parameter);
     let solver_type = SolverType {
         params: SolverParams {
             convergency: eps,
-            psi_guess: chi_guess,
+            psi_guess,
             ..Default::default()
         },
         ..Default::default()
@@ -142,12 +157,12 @@ pub fn velocity_correction_with_guess(
     // Step 4: correct the velocity vector via the Lagrange f-g relation.
     let corrected_velocity = lagrange_corrected_velocity(x1, x2, f_coefficient, g_coefficient);
 
-    Ok((
-        corrected_velocity,
-        f_coefficient,
-        g_coefficient,
-        kepler_solution.universal_anomaly,
-    ))
+    Ok(VelocityCorrection {
+        velocity: corrected_velocity,
+        f: f_coefficient,
+        g: g_coefficient,
+        universal_anomaly: kepler_solution.universal_anomaly,
+    })
 }
 
 /// Reject orbits with a near-zero angular momentum (`position × velocity ≈ 0`),
@@ -227,7 +242,12 @@ mod tests_velocity_correction {
         let result = velocity_correction(&x1, &x2, &v2, dt, peri_max, ecc_max, KEP_EPS);
         assert!(result.is_ok(), "Velocity correction should succeed");
 
-        let (vcorr, f, g) = result.unwrap();
+        let VelocityCorrection {
+            velocity: vcorr,
+            f,
+            g,
+            ..
+        } = result.unwrap();
 
         // All outputs should be finite
         assert!(vcorr.iter().all(|c| c.is_finite()));
@@ -274,8 +294,8 @@ mod tests_velocity_correction {
         let result2 =
             velocity_correction(&x1_shifted, &x2, &v2, dt, peri_max, ecc_max, KEP_EPS).unwrap();
 
-        let (v_corr1, _, _) = result1;
-        let (v_corr2, _, _) = result2;
+        let v_corr1 = result1.velocity;
+        let v_corr2 = result2.velocity;
 
         let diff = (v_corr1 - v_corr2).norm();
         assert!(
@@ -295,8 +315,12 @@ mod tests_velocity_correction {
         let peri_max = 5.0;
         let ecc_max = 0.9;
 
-        let (v_corr, f, g) =
-            velocity_correction(&x1, &x2, &v2, dt, peri_max, ecc_max, KEP_EPS).unwrap();
+        let VelocityCorrection {
+            velocity: v_corr,
+            f,
+            g,
+            ..
+        } = velocity_correction(&x1, &x2, &v2, dt, peri_max, ecc_max, KEP_EPS).unwrap();
         assert!(
             !v_corr.iter().any(|x| x.is_nan()),
             "Corrected velocity vector contains NaN"
@@ -326,7 +350,9 @@ mod tests_velocity_correction {
         );
         let dt = 14.731970000000729;
 
-        let (v2, f, g) = velocity_correction(&x1, &x2, &v2, dt, 1., 1., KEP_EPS).unwrap();
+        let VelocityCorrection {
+            velocity: v2, f, g, ..
+        } = velocity_correction(&x1, &x2, &v2, dt, 1., 1., KEP_EPS).unwrap();
 
         assert_eq!(f, 0.9881648770972906);
         assert_eq!(g, 14.674676076120734);
@@ -383,7 +409,7 @@ mod tests_velocity_correction {
                 let res = velocity_correction(&x1,&x2,&v2,dt,peri_max,ecc_max, KEP_EPS);
 
                 match res {
-                    Ok((vcorr, f, g)) => {
+                    Ok(VelocityCorrection { velocity: vcorr, f, g, .. }) => {
                         // Ensure outputs are finite
                         prop_assert!(vcorr.iter().all(|c| c.is_finite()));
                         prop_assert!(f.is_finite());
@@ -410,7 +436,7 @@ mod tests_velocity_correction {
                 let res1 = velocity_correction(&x1,&x2,&v2,dt,peri_max,ecc_max, KEP_EPS);
                 let res2 = velocity_correction(&x1_shifted,&x2,&v2,dt,peri_max,ecc_max, KEP_EPS);
 
-                if let (Ok((v1, _, _)), Ok((v2c, _, _))) = (res1, res2) {
+                if let (Ok(VelocityCorrection { velocity: v1, .. }), Ok(VelocityCorrection { velocity: v2c, .. })) = (res1, res2) {
                     let diff = (v1 - v2c).norm();
                     // Either result is valid and diff can be very small or non-zero
                     prop_assert!(diff >= 0.0);

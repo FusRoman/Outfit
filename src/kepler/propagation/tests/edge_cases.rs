@@ -394,7 +394,7 @@ fn test_warm_start_consistent_with_cold_start() {
         .expect("base propagation should converge");
 
     let mut warm_solver_type = reference_solver_type();
-    warm_solver_type.params.psi_guess = Some(base.psy);
+    warm_solver_type.params.psi_guess = Some(base.universal_anomaly);
 
     let warm = propagate_universal(&position, &velocity, T0, T0 + 10.5, warm_solver_type)
         .expect("warm-started propagation should converge");
@@ -435,14 +435,14 @@ fn test_backward_warm_started_with_forward_psi() {
         newton_solver_type(None),
     )
     .expect("forward propagation should converge");
-    assert!(forward.psy > 0.0);
+    assert!(forward.universal_anomaly > 0.0);
 
     let warm = propagate_universal(
         &position,
         &velocity,
         T0,
         T0 - 10.0,
-        newton_solver_type(Some(forward.psy)),
+        newton_solver_type(Some(forward.universal_anomaly)),
     )
     .expect("backward propagation seeded with a forward psi should converge");
     let cold = propagate_universal(
@@ -454,7 +454,7 @@ fn test_backward_warm_started_with_forward_psi() {
     )
     .expect("cold backward propagation should converge");
 
-    assert!(warm.psy < 0.0);
+    assert!(warm.universal_anomaly < 0.0);
     assert_vec_close(warm.r1, cold.r1, 1e-9, "position");
     assert_vec_close(warm.v1, cold.v1, 1e-9, "velocity");
 }
@@ -488,7 +488,7 @@ fn test_round_trip_with_warm_start() {
         &out.v1,
         T0 + 10.0,
         T0,
-        newton_solver_type(Some(out.psy)),
+        newton_solver_type(Some(out.universal_anomaly)),
     )
     .expect("return propagation should converge");
 

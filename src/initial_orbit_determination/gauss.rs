@@ -1251,7 +1251,7 @@ impl GaussObs {
     /// This routine performs Gauss’s correction loop centered on the middle observation (index 1).
     /// At each iteration it:
     /// 1) Updates the **central velocity** by applying two f–g velocity corrections built from
-    ///    (`r1`,`r2`, `dt_01`) and (`r3`,`r2`, `dt_21`), optionally warm-started on the universal anomaly `χ`.
+    ///    (`r1`,`r2`, `dt_01`) and (`r3`,`r2`, `dt_21`), optionally warm-started on the universal anomaly `ψ`.
     /// 2) Recomputes the **Gauss C-vector** and derives the **three positions** and the **reference epoch**
     ///    via [`GaussObs::position_vector_and_reference_epoch`].
     /// 3) Applies a **dynamic acceptability** test on the central state and checks **convergence** on the
@@ -1277,7 +1277,7 @@ impl GaussObs {
     ///
     /// See also
     /// --------
-    /// * [`velocity_correction_with_guess`] – Lagrange-based velocity update with χ warm-start.
+    /// * [`velocity_correction_with_guess`] – Lagrange-based velocity update with ψ warm-start.
     /// * [`eccentricity_control`] – Filters solutions based on dynamic acceptability.
     /// * [`GaussObs::position_vector_and_reference_epoch`] – Recomputes positions at each epoch.
     #[allow(clippy::too_many_arguments)]
@@ -1298,10 +1298,10 @@ impl GaussObs {
         let mut vel = *asteroid_velocity;
         let mut epoch = 0.0_f64;
 
-        // Optional warm-starts for the universal anomaly χ on both sides of the middle epoch.
-        // If velocity_correction_with_guess returns χ, we cache it here to speed up the next iteration.
-        let mut chi_guess_01: Option<f64> = None; // for dt_01 = t1 - t2
-        let mut chi_guess_21: Option<f64> = None; // for dt_21 = t3 - t2
+        // Optional warm-starts for the universal anomaly ψ on both sides of the middle epoch.
+        // velocity_correction_with_guess returns ψ; we cache it here to speed up the next iteration.
+        let mut psi_guess_01: Option<f64> = None; // for dt_01 = t1 - t2
+        let mut psi_guess_21: Option<f64> = None; // for dt_21 = t3 - t2
 
         // Time offsets relative to the central observation (2 ≡ index 1).
         let dt_01 = self.time[0] - self.time[1];
@@ -1321,7 +1321,7 @@ impl GaussObs {
 
             // --- Two velocity corrections around the central position r2.
 
-            // If velocity_correction_with_guess returns χ, we keep it and warm-start the next iteration.
+            // Keep the returned ψ to warm-start the next iteration.
             let res_left = velocity_correction_with_guess(
                 &r1,
                 &r2,
@@ -1329,7 +1329,7 @@ impl GaussObs {
                 dt_01,
                 peri_max,
                 ecc_max,
-                chi_guess_01,
+                psi_guess_01,
                 iod_params.kepler_eps,
             );
             let res_right = velocity_correction_with_guess(
@@ -1339,19 +1339,21 @@ impl GaussObs {
                 dt_21,
                 peri_max,
                 ecc_max,
-                chi_guess_21,
+                psi_guess_21,
                 iod_params.kepler_eps,
             );
 
             // Both sides must succeed; otherwise, try another outer iteration (or eventually give up).
-            let ((v1, f1, g1, chi1), (v2, f2, g2, chi2)) = match (res_left, res_right) {
-                (Ok(a), Ok(b)) => (a, b),
+            let (left, right) = match (res_left, res_right) {
+                (Ok(left), Ok(right)) => (left, right),
                 _ => continue, // e.g., ill-conditioned local geometry this iteration
             };
+            let (v1, f1, g1) = (left.velocity, left.f, left.g);
+            let (v2, f2, g2) = (right.velocity, right.f, right.g);
 
-            // Cache χ for warm-starting the universal Kepler solver on the next pass.
-            chi_guess_01 = Some(chi1);
-            chi_guess_21 = Some(chi2);
+            // Cache ψ for warm-starting the universal Kepler solver on the next pass.
+            psi_guess_01 = Some(left.universal_anomaly);
+            psi_guess_21 = Some(right.universal_anomaly);
 
             // Defensive check: g should already be validated inside velocity_correction_with_guess.
             if !g1.is_finite() || !g2.is_finite() {

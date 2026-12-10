@@ -159,8 +159,9 @@
 //! let v2 = Vector3::new(0.0, 0.017, 0.0); // v(t2) in AU/day
 //! let dt = 1.0;                           // t2 - t1 in days
 //!
-//! let (v2_corr, f, g) = velocity_correction(&x1, &x2, &v2, dt, 5.0, 0.9, 1e-12)?;
-//! // v2_corr is the corrected velocity at t2 using the universal-variable f–g solution.
+//! let correction = velocity_correction(&x1, &x2, &v2, dt, 5.0, 0.9, 1e-12)?;
+//! // correction.velocity is the corrected velocity at t2; correction.f and
+//! // correction.g are the Lagrange coefficients.
 //! # Ok::<(), outfit::outfit_errors::OutfitError>(())
 //! ```
 //!
@@ -204,4 +205,4 @@ pub use state_transition::{
 };
 pub use stumpff::s_funct;
 pub use universal_kepler_solution::UniversalKeplerSolution;
-pub use velocity::{velocity_correction, velocity_correction_with_guess};
+pub use velocity::{velocity_correction, velocity_correction_with_guess, VelocityCorrection};

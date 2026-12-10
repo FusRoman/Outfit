@@ -113,7 +113,7 @@ fn outputs_are_bit_identical_to_reference() {
             result.g_lag,
             result.f_dot,
             result.g_dot,
-            result.psy,
+            result.universal_anomaly,
         ];
         let expected = [
             case.r1[0],

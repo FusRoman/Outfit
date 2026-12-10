@@ -108,7 +108,7 @@ proptest! {
             prop_assert!(r.g_lag.is_finite());
             prop_assert!(r.f_dot.is_finite());
             prop_assert!(r.g_dot.is_finite());
-            prop_assert!(r.psy.is_finite());
+            prop_assert!(r.universal_anomaly.is_finite());
         }
     }
 
