@@ -82,6 +82,13 @@ fn test_iod_from_polars() {
         )
         .unwrap();
 
+    // Reference values regenerated after two numerical changes in the
+    // two-body velocity correction: Stumpff values evaluated at the returned
+    // universal anomaly, and the Lagrange coefficient g computed from the
+    // state, g = (r0 s1 + σ0 s2) / √μ. Elements moved by at most 3e-10 in
+    // relative terms (tens of metres on the orbit) and the normalized RMS by
+    // at most 4e-7 in absolute terms.
+
     // --- traj 14226 ---
     let best_orbit = full_orbit.remove(&"14226".into()).unwrap().unwrap();
     let orbit = best_orbit.orbital_elements();
@@ -89,12 +96,12 @@ fn test_iod_from_polars() {
     let expected_orbit = OrbitalElements::Keplerian {
         elements: KeplerianElements {
             reference_epoch: 60894.372896385554,
-            semi_major_axis: 0.541500993374083,
-            eccentricity: 0.9027228296226688,
-            inclination: 0.3120093908106981,
-            ascending_node_longitude: 5.550735343624791,
-            periapsis_argument: 3.163824435180773,
-            mean_anomaly: 2.788812862316506,
+            semi_major_axis: 0.5415009933748544,
+            eccentricity: 0.9027228296185844,
+            inclination: 0.31200939080171325,
+            ascending_node_longitude: 5.550735343625375,
+            periapsis_argument: 3.1638244351793365,
+            mean_anomaly: 2.788812862332256,
         },
         uncertainty: None,
         covariance: None,
@@ -103,7 +110,7 @@ fn test_iod_from_polars() {
     assert!(approx_equal(&expected_orbit, orbit, test_epsilon));
     assert_relative_eq!(
         best_orbit.orbit_quality(),
-        0.038243152464060015,
+        0.038243145644666694,
         epsilon = test_epsilon,
         max_relative = test_max_relative
     );
@@ -115,12 +122,12 @@ fn test_iod_from_polars() {
     let expected_orbit = OrbitalElements::Keplerian {
         elements: KeplerianElements {
             reference_epoch: 60835.25573266984,
-            semi_major_axis: 0.6359552205081981,
-            eccentricity: 0.5904849543618848,
-            inclination: 0.22635291292788373,
-            ascending_node_longitude: 4.366539950357365,
-            periapsis_argument: 3.3107966717676875,
-            mean_anomaly: 3.0157533336404514,
+            semi_major_axis: 0.6359552204513413,
+            eccentricity: 0.5904849545096715,
+            inclination: 0.2263529129326927,
+            ascending_node_longitude: 4.366539950422262,
+            periapsis_argument: 3.3107966717257193,
+            mean_anomaly: 3.015753333546654,
         },
         uncertainty: None,
         covariance: None,
@@ -129,28 +136,24 @@ fn test_iod_from_polars() {
     assert!(approx_equal(&expected_orbit, orbit, test_epsilon));
     assert_relative_eq!(
         best_orbit.orbit_quality(),
-        0.025397386915472865,
+        0.0253977477150145,
         epsilon = test_epsilon,
         max_relative = test_max_relative
     );
 
     // --- traj 95777 ---
-    // Reference values regenerated when the Newton–Raphson Kepler solver
-    // started returning Stumpff values evaluated at the returned universal
-    // anomaly: elements moved by at most 1e-11 in relative terms, and the
-    // normalized RMS, which is close to zero, by 3e-8 in absolute terms.
     let best_orbit = full_orbit.remove(&"95777".into()).unwrap().unwrap();
     let orbit = best_orbit.orbital_elements();
 
     let expected_orbit = OrbitalElements::Keplerian {
         elements: KeplerianElements {
             reference_epoch: 60894.252965553926,
-            semi_major_axis: 1.2470198994573132,
-            eccentricity: 0.20820694219038569,
-            inclination: 0.0811631604307039,
-            ascending_node_longitude: 2.495549226436509,
-            periapsis_argument: 2.547031852362605,
-            mean_anomaly: 0.29839367498541686,
+            semi_major_axis: 1.247019899458668,
+            eccentricity: 0.20820694219067884,
+            inclination: 0.08116316043057617,
+            ascending_node_longitude: 2.4955492264292034,
+            periapsis_argument: 2.547031852373195,
+            mean_anomaly: 0.29839367498266756,
         },
         uncertainty: None,
         covariance: None,
@@ -159,7 +162,7 @@ fn test_iod_from_polars() {
     assert!(approx_equal(&expected_orbit, orbit, test_epsilon));
     assert_relative_eq!(
         best_orbit.orbit_quality(),
-        0.014544376233054402,
+        0.014544406342677106,
         epsilon = test_epsilon,
         max_relative = test_max_relative
     );

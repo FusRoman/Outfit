@@ -848,7 +848,7 @@ mod test_obs_ext {
         assert!(approx_equal(orbit, &expected_orbit, 1e-14));
         assert_relative_eq!(
             best_orbit.orbit_quality(),
-            222.16583126868989,
+            222.16583132287812,
             epsilon = 1e-14
         );
     }

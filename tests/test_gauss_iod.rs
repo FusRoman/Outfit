@@ -42,7 +42,7 @@ fn expected_results() -> Vec<ExpectedResult> {
                 uncertainty: None,
                 covariance: None,
             },
-            rms: 66.97479294218962,
+            rms: 66.97479294795764,
         },
         ExpectedResult {
             orbit: OrbitalElements::Keplerian {
@@ -58,7 +58,7 @@ fn expected_results() -> Vec<ExpectedResult> {
                 uncertainty: None,
                 covariance: None,
             },
-            rms: 0.5739558188544629,
+            rms: 0.5739558188143986,
         },
         ExpectedResult {
             orbit: OrbitalElements::Keplerian {

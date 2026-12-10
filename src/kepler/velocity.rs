@@ -145,9 +145,9 @@ pub fn velocity_correction_with_guess(
 
     // Step 3: Lagrange coefficients f and g.
     let f_coefficient = LagrangeCoefficients::f_coefficient(&scalars_at_t2, &kepler_solution);
-    let g_coefficient = LagrangeCoefficients::g_from_time_of_flight(
+    let g_coefficient = LagrangeCoefficients::g_coefficient(
+        &scalars_at_t2,
         &kepler_solution,
-        dt,
         gravitational_parameter.sqrt(),
     );
 
@@ -355,13 +355,13 @@ mod tests_velocity_correction {
         } = velocity_correction(&x1, &x2, &v2, dt, 1., 1., KEP_EPS).unwrap();
 
         assert_eq!(f, 0.9881648770972906);
-        assert_eq!(g, 14.674676076120734);
+        assert_eq!(g, 14.674676076120727);
         assert_eq!(
             v2.as_slice(),
             [
-                -0.015524310248562921,
-                -0.003984104769239458,
-                -0.0027640155187336176
+                -0.015524310248562928,
+                -0.00398410476923946,
+                -0.002764015518733619
             ]
         )
     }

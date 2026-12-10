@@ -56,8 +56,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
     universal Kepler residual and its derivative, used by the Newton–Raphson
     and Brent–Dekker solvers.
   - `velocity_correction` now takes `α` from `InitialStateScalars` instead of
-    `2E/μ`; all IOD and differential-correction reference results are
-    unchanged bit for bit.
+    `2E/μ` (no change in the results), and computes the Lagrange coefficient
+    from the state, `g = (r0 s1 + σ0 s2)/√μ`, like the propagation and the
+    state transition matrix, instead of `g = Δt − s3/√μ`. Both forms are
+    equal at the root of the Kepler equation; IOD results move at the
+    rounding level (see *Fixed* for the regenerated reference values).
 - **Tests**
   - `src/kepler/propagation.rs` is split into `propagation/mod.rs` and one
     test file per family (`real_data`, `bit_exact`, `edge_cases`,
@@ -79,12 +82,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
     evaluated at the returned `ψ`. A property-based test checks that every
     returned solution satisfies `s_funct(ψ, α) == (s0, s1, s2, s3)` bit for
     bit. No measurable performance change.
-  - Results that went through this exit move slightly. The reference values
-    of two non-regression tests were regenerated:
-    `test_diff_cor_nbody_nonregression` (8467: elements within `1e-12`,
-    covariance within `5e-8` in relative terms) and `test_iod_from_polars`
-    (95777: elements within `1e-11` in relative terms, normalized RMS by
-    `3e-8`).
+  - Together with the new form of `g` in `velocity_correction`, results move
+    at the rounding level. Reference values were regenerated in
+    `test_diff_cor_nbody_nonregression` (8467: elements within `2e-12` in
+    relative terms, i.e. below `1e-10` σ; covariance within `5e-8`),
+    `test_iod_from_polars` (elements within `3e-10`, normalized RMS within
+    `4e-7`), `test_gauss_iod` (RMS within `1e-10` in relative terms), and in
+    the unit tests of `velocity_correction` and of the Gauss correction (a
+    few ulps) and of `estimate_best_orbit` (RMS within `3e-10` in relative
+    terms).
 - **Preliminary hyperbolic Kepler solve ran all its iterations**
   - `solve_hyperbolic_kepler_equation` tested the hyperbolic anomaly itself
     instead of the size of its Newton update against the tolerance, so it

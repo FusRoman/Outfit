@@ -80,8 +80,12 @@ impl LagrangeCoefficients {
         1.0 - solution.one_minus_cos_like / scalars.radius
     }
 
-    /// $g = (r_0 s_1 + \sigma_0 s_2) / \sqrt{\mu}$, the form used by the
-    /// state propagation.
+    /// $g = (r_0 s_1 + \sigma_0 s_2) / \sqrt{\mu}$.
+    ///
+    /// At the root of the Kepler equation this equals
+    /// $\Delta t - s_3 / \sqrt{\mu}$; the form above depends only on the
+    /// state and the Stumpff values, and is shared by the state propagation,
+    /// the state transition matrix and the velocity correction.
     pub(crate) fn g_coefficient(
         scalars: &InitialStateScalars,
         solution: &UniversalKeplerSolution,
@@ -90,16 +94,6 @@ impl LagrangeCoefficients {
         (scalars.radius * solution.sin_like
             + scalars.radial_velocity_proxy * solution.one_minus_cos_like)
             / sqrt_mu
-    }
-
-    /// $g = \Delta t - s_3 / \sqrt{\mu}$, the form used by the velocity
-    /// correction between two positions.
-    pub(crate) fn g_from_time_of_flight(
-        solution: &UniversalKeplerSolution,
-        time_of_flight: f64,
-        sqrt_mu: f64,
-    ) -> f64 {
-        time_of_flight - solution.time_integral / sqrt_mu
     }
 
     /// Propagated state $(\mathbf{r}_1, \mathbf{v}_1)$.
@@ -169,11 +163,7 @@ mod tests {
         for dt in [-15.0, 2.0, 90.0] {
             let (coefficients, _, solution) =
                 coefficients_for(ConicElements::elliptic(1.8, 0.15, 2.0), dt);
-            let time_of_flight_form = LagrangeCoefficients::g_from_time_of_flight(
-                &solution,
-                dt,
-                GAUSS_GRAV_SQUARED.sqrt(),
-            );
+            let time_of_flight_form = dt - solution.time_integral / GAUSS_GRAV_SQUARED.sqrt();
             assert!((coefficients.g - time_of_flight_form).abs() < 1e-11 * dt.abs());
         }
     }

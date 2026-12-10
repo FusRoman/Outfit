@@ -740,9 +740,11 @@ fn test_diff_cor_nbody_nonregression() {
     // -------------------------------------------------------------------------
     // 8467 — reference N-body final equinoctial elements + orbit quality
     //
-    // Reference values regenerated when the Newton–Raphson Kepler solver
-    // started returning Stumpff values evaluated at the returned universal
-    // anomaly: elements moved by at most 1e-12 and the covariance by about
+    // Reference values regenerated after two numerical changes in the
+    // two-body solver: Stumpff values evaluated at the returned universal
+    // anomaly, and the Lagrange coefficient g computed from the state in the
+    // velocity correction. Elements moved by at most 2e-12 in relative terms
+    // (below 1e-10 of their 1-sigma uncertainty), the covariance by about
     // 5e-8 in relative terms. The covariance of this fit amplifies any
     // perturbation at the rounding level by a factor of about 1e5.
     // -------------------------------------------------------------------------
@@ -756,70 +758,70 @@ fn test_diff_cor_nbody_nonregression() {
         let expected = OrbitalElements::Equinoctial {
             elements: EquinoctialElements {
                 reference_epoch: 60672.2443617134,
-                semi_major_axis: 3.207570962866687,
-                eccentricity_sin_lon: 0.05358176605775215,
-                eccentricity_cos_lon: -0.023173718721191814,
-                tan_half_incl_sin_node: 0.002888164553415095,
-                tan_half_incl_cos_node: 0.09179508427372321,
-                mean_longitude: 0.6266478312948416,
+                semi_major_axis: 3.207570962866955,
+                eccentricity_sin_lon: 0.05358176605784504,
+                eccentricity_cos_lon: -0.02317371872116897,
+                tan_half_incl_sin_node: 0.0028881645534136738,
+                tan_half_incl_cos_node: 0.09179508427372134,
+                mean_longitude: 0.6266478312949723,
             },
             uncertainty: Some(EquinoctialUncertainty {
-                semi_major_axis: 0.007583438595644693,
-                eccentricity_sin_lon: 0.0024784508669762283,
-                eccentricity_cos_lon: 0.0007444024427524895,
-                tan_half_incl_sin_node: 4.2771801250746213e-5,
-                tan_half_incl_cos_node: 5.7063498263926306e-5,
-                mean_longitude: 0.0033341267978750618,
+                semi_major_axis: 0.007583438495612476,
+                eccentricity_sin_lon: 0.0024784508343193936,
+                eccentricity_cos_lon: 0.000744402433154967,
+                tan_half_incl_sin_node: 4.27718006880249e-5,
+                tan_half_incl_cos_node: 5.706349751722292e-5,
+                mean_longitude: 0.0033341267543005888,
             }),
             covariance: Some(OrbitalCovariance {
                 matrix: [
                     [
-                        5.7508540933913546e-5,
-                        1.873085666832207e-5,
-                        5.604551681877315e-6,
-                        -3.2369631029254033e-7,
-                        -4.297430440834798e-7,
-                        2.504816213114926e-5,
+                        5.7508539416737215e-5,
+                        1.8730856172738746e-5,
+                        5.604551534635779e-6,
+                        -3.236963017466204e-7,
+                        -4.297430327126434e-7,
+                        2.504816146716486e-5,
                     ],
                     [
-                        1.873085666832206e-5,
-                        6.142718700015217e-6,
-                        1.8072496519684882e-6,
-                        -1.0560371300734375e-7,
-                        -1.4092617821103282e-7,
-                        8.251426849347632e-6,
+                        1.873085617273872e-5,
+                        6.142718538138497e-6,
+                        1.8072496038701735e-6,
+                        -1.0560371021585132e-7,
+                        -1.4092617449687424e-7,
+                        8.25142663246883e-6,
                     ],
                     [
-                        5.604551681877313e-6,
-                        1.807249651968488e-6,
-                        5.541349967758734e-7,
-                        -3.147198467564643e-8,
-                        -4.14722389665338e-8,
-                        2.4007128083457034e-6,
+                        5.604551534635784e-6,
+                        1.8072496038701746e-6,
+                        5.541349824870351e-7,
+                        -3.147198384625903e-8,
+                        -4.1472237862950544e-8,
+                        2.400712743901561e-6,
                     ],
                     [
-                        -3.2369631029254006e-7,
-                        -1.0560371300734379e-7,
-                        -3.1471984675646465e-8,
-                        1.8294269822333355e-9,
-                        2.4352134707836422e-9,
-                        -1.4137151658591992e-7,
+                        -3.2369630174661994e-7,
+                        -1.056037102158513e-7,
+                        -3.147198384625902e-8,
+                        1.8294269340961278e-9,
+                        2.4352134067346537e-9,
+                        -1.4137151284588467e-7,
                     ],
                     [
-                        -4.2974304408347945e-7,
-                        -1.4092617821103282e-7,
-                        -4.147223896653382e-8,
-                        2.4352134707836422e-9,
-                        3.2562428341171206e-9,
-                        -1.8929197274840406e-7,
+                        -4.297430327126438e-7,
+                        -1.4092617449687424e-7,
+                        -4.1472237862950525e-8,
+                        2.4352134067346537e-9,
+                        3.2562427488981065e-9,
+                        -1.8929196777225514e-7,
                     ],
                     [
-                        2.5048162131149287e-5,
-                        8.251426849347636e-6,
-                        2.4007128083457042e-6,
-                        -1.413715165859199e-7,
-                        -1.8929197274840406e-7,
-                        1.1116401504308613e-5,
+                        2.5048161467164852e-5,
+                        8.25142663246883e-6,
+                        2.4007127439015593e-6,
+                        -1.4137151284588467e-7,
+                        -1.8929196777225517e-7,
+                        1.111640121374298e-5,
                     ],
                 ]
                 .into(),
