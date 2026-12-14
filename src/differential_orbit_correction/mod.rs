@@ -21,9 +21,10 @@ pub use outlier_rejection::{update_observation_selection, OutlierRejectionConfig
 pub use single_iteration::{single_iteration, SingleIterationResult};
 
 use crate::{
-    cache::OutfitCache, constants::FitOrbitResult,
-    initial_orbit_determination::obs_dataset_api::run_iod_on_observations, IODParams, JPLEphem,
-    OutfitError,
+    cache::OutfitCache,
+    constants::FitOrbitResult,
+    initial_orbit_determination::{api::run_iod_on_observations, IODContext, IODMethod},
+    JPLEphem, OutfitError,
 };
 
 /// Returns the 2×2 diagonal weight matrix for a single astrometric observation.
@@ -57,11 +58,11 @@ pub fn observation_weight(obs: &Observation, rejected: bool) -> Matrix2<f64> {
     Matrix2::new(1.0 / sa2, 0.0, 0.0, 1.0 / sd2)
 }
 
-pub fn differential_correction(
+pub fn differential_correction<M: IODMethod>(
     observations: &[Observation],
     cache: &OutfitCache,
     jpl: &JPLEphem,
-    iod_params: &IODParams,
+    iod_method: &M,
     diff_cor_config: &DifferentialCorrectionConfig,
     initial_orbits: Option<&FitOrbitResult>,
     rng: &mut impl rand::Rng,
@@ -76,7 +77,9 @@ pub fn differential_correction(
             ));
         }
         Some(orbit) => orbit.clone(),
-        None => run_iod_on_observations(observations, cache, jpl, iod_params, rng)?,
+        None => {
+            run_iod_on_observations(observations, &IODContext::new(cache, jpl), iod_method, rng)?
+        }
     };
 
     let equinoctial_elements = initial_orbit

@@ -1,9 +1,7 @@
 use std::collections::HashMap;
 
 use hifitime::ut1::Ut1Provider;
-use outfit::{
-    jpl_ephem::download_jpl_file::EphemFileSource, FitIOD, IODParams, JPLEphem, OutfitError,
-};
+use outfit::{jpl_ephem::download_jpl_file::EphemFileSource, FitIOD, Gauss, JPLEphem, OutfitError};
 use photom::{
     io::polars::{ContiguousChoice, FromPolarsArgs},
     observation_dataset::ObsDataset,
@@ -98,7 +96,7 @@ fn main() -> Result<(), OutfitError> {
         .max()
         .unwrap();
 
-    let default = IODParams::builder()
+    let default = Gauss::builder()
         .n_noise_realizations(10)
         .noise_scale(1.1)
         .max_obs_for_triplets(max_traj_size)
@@ -121,9 +119,9 @@ fn main() -> Result<(), OutfitError> {
     // fully sequential version of the full IOD fitting, for comparison with the parallel version in run_full_iod_parallel.rs
     let full_orbit = obs_dataset
         .fit_full_iod(
+            &default,
             &jpl_ephem,
             &ut1_provider,
-            &default,
             ObsErrorModel::FCCT14,
             &mut StdRng::seed_from_u64(42),
         )

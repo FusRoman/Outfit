@@ -20,7 +20,7 @@
 use std::time::Instant;
 
 use hifitime::ut1::Ut1Provider;
-use outfit::{FitIOD, IODParams, JPLEphem, OutfitError};
+use outfit::{FitIOD, Gauss, JPLEphem, OutfitError};
 use photom::io::polars::{ContiguousChoice, FromPolarsArgs};
 use photom::observation_dataset::ObsDataset;
 use photom::observer::error_model::ObsErrorModel;
@@ -58,7 +58,7 @@ fn main() -> Result<(), OutfitError> {
     let jpl_ephem: JPLEphem = "naif:DE440".try_into()?;
     let ut1_provider = Ut1Provider::download_from_jpl("latest_eop2.long")
         .expect("failed to download UT1 Earth-orientation data");
-    let iod_params = IODParams::builder()
+    let gauss = Gauss::builder()
         .n_noise_realizations(10)
         .noise_scale(1.1)
         .max_obs_for_triplets(130)
@@ -71,9 +71,9 @@ fn main() -> Result<(), OutfitError> {
     // `StdRng::seed_from_u64(42)`, so their outputs are directly comparable.
     let start = Instant::now();
     let sequential = obs_dataset.clone().fit_full_iod(
+        &gauss,
         &jpl_ephem,
         &ut1_provider,
-        &iod_params,
         ObsErrorModel::FCCT14,
         &mut StdRng::seed_from_u64(42),
     )?;
@@ -84,9 +84,9 @@ fn main() -> Result<(), OutfitError> {
     // Only the function name changes; every argument is identical.
     let start = Instant::now();
     let parallel = obs_dataset.fit_full_iod_parallel(
+        &gauss,
         &jpl_ephem,
         &ut1_provider,
-        &iod_params,
         ObsErrorModel::FCCT14,
         &mut StdRng::seed_from_u64(42),
     )?;

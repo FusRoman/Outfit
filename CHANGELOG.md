@@ -6,6 +6,39 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ### Breaking
 
+- **IOD module restructured around an `IODMethod` trait; Gauss is now one
+  method among others**
+  - New trait `initial_orbit_determination::IODMethod`, implemented by the
+    new `Gauss` struct. `FitIOD`, `FitLSQ`, `differential_correction` and the
+    new `PreparedDataset` accept any `M: IODMethod`, including methods
+    defined outside the crate.
+  - `IODParams` is removed. Its settings are split into shared sections
+    (`common::params::{DatasetPreparation, TripletSelection, MonteCarlo,
+    RmsWindow, OrbitFilter}`) and `gauss::GaussSolverParams`, composed in
+    `gauss::GaussParams`. Defaults and validation rules are unchanged.
+  - New modules: `initial_orbit_determination::{gauss, common, method,
+    prepared, api, prelude}`. Removed paths: `gauss_result` (now
+    `gauss::GaussResult`), `triplet_generation` (now `common::triplets`),
+    `obs_dataset_api` (now `api`).
+  - `FitOrbitResult` is `#[non_exhaustive]`: future IOD methods add
+    variants; `match` needs a wildcard arm.
+  - `generate_triplets` returns `ObsTriplet` values (data only); the noise
+    realizations (`realizations_iter`, `generate_noisy_realizations`) moved
+    from `GaussObs` to `ObsTriplet`.
+  - Numerical results are bit-for-bit identical to the previous version.
+  - Migration:
+
+    | Before | After |
+    |---|---|
+    | `IODParams::builder()…build()?` | `Gauss::builder()…build()?` (same setters) |
+    | `IODParams::default()` | `Gauss::default()` |
+    | `params.max_triplets` | `gauss.params().triplets.max_triplets` (see the sections) |
+    | `params.gap_max` | `gauss.params().preparation.gap_max` |
+    | `ds.fit_iod(traj, &jpl, &ut1, &params, model, rng)` | `ds.fit_iod(traj, &gauss, &jpl, &ut1, model, rng)` |
+    | `ds.fit_full_iod(&jpl, &ut1, &params, model, rng)` | `ds.fit_full_iod(&gauss, &jpl, &ut1, model, rng)` |
+    | `ds.fit_full_iod_parallel(&jpl, &ut1, &params, model, rng)` | `ds.fit_full_iod_parallel(&gauss, &jpl, &ut1, model, rng)` |
+    | `ds.fit_lsq(&jpl, &ut1, model, &params, …)` | `ds.fit_lsq(&jpl, &ut1, model, &gauss, …)` |
+
 - **`UniversalPropagResult.psy` renamed to `universal_anomaly`**
   - Same value (the universal anomaly ψ, in AU^½), now under the name used by
     `UniversalKeplerSolution`. Migration: replace `result.psy` with
@@ -24,6 +57,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
     `psi_guess` (it was `chi_guess`); positional calls are unaffected.
 
 ### Added
+
+- **Layered IOD API**
+  - `PreparedDataset`: prepare a dataset once (error model, batch
+    correction, cache, base seed), then fit with `fit`, `fit_with_rng`,
+    `fit_iter` (streaming) or `par_fit_iter` (`parallel` feature). Results
+    are identical to `FitIOD`.
+  - Public building blocks: `ObsTriplet::new`, `generate_triplets`,
+    `extract_errors`, `select_rms_interval`, `score_orbit`,
+    `TripletIODMethod` and `estimate_best_orbit_over_triplets` (the shared
+    best-orbit search), `Gauss::solve_triplet` and `Gauss::solve_all`.
+  - `initial_orbit_determination::prelude` exports all three levels.
 
 - **Analytical state transition matrix of the two-body problem**
   - New `kepler::propagate_universal_with_stm`: propagates a Cartesian state

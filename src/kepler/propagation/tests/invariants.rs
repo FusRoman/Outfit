@@ -34,7 +34,7 @@ fn specific_energy_alpha(position: &Vector3<f64>, velocity: &Vector3<f64>) -> f6
 ///
 /// `q` (periapsis distance) spans [0.05, 150] AU and `e` spans [0, 5),
 /// matching the plausibility bounds already used for IOD
-/// (`IODParams::r2_min_au`/`r2_max_au`/`max_ecc`). The resulting `r0` is
+/// (`GaussSolverParams::r2_min_au`/`r2_max_au`, `OrbitFilter::max_ecc`). The resulting `r0` is
 /// filtered back into a comparable [0.02, 500] AU range, since a raw
 /// true-anomaly sweep on a near-parabolic/hyperbolic branch can
 /// otherwise wander arbitrarily far from the Sun.

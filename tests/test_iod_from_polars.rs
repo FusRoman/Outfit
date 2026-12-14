@@ -11,7 +11,7 @@ mod common;
 use approx::assert_relative_eq;
 use outfit::jpl_ephem::download_jpl_file::EphemFileSource;
 use outfit::orbit_type::{keplerian_element::KeplerianElements, OrbitalElements};
-use outfit::{FitIOD, IODParams, JPLEphem};
+use outfit::{FitIOD, Gauss, JPLEphem};
 use photom::io::polars::ContiguousChoice;
 use photom::{
     io::polars::FromPolarsArgs, observation_dataset::ObsDataset,
@@ -56,7 +56,7 @@ fn test_iod_from_polars() {
         .max()
         .unwrap();
 
-    let default = IODParams::builder()
+    let default = Gauss::builder()
         .n_noise_realizations(10)
         .noise_scale(1.1)
         .max_obs_for_triplets(max_traj_size)
@@ -74,9 +74,9 @@ fn test_iod_from_polars() {
 
     let mut full_orbit = obs_dataset
         .fit_full_iod(
+            &default,
             &jpl_ephem,
             &ut1_provider,
-            &default,
             ObsErrorModel::FCCT14,
             &mut StdRng::seed_from_u64(42),
         )

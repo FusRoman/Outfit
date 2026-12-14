@@ -19,7 +19,7 @@ use outfit::jpl_ephem::naif::naif_ids::{
     planet_bary::PlanetaryBary, solar_system_bary::SolarSystemBary, NaifIds,
 };
 use outfit::propagator::{NBodyConfig, PropagatorKind};
-use outfit::{DifferentialCorrectionConfig, FitIOD, FitLSQ, IODParams, JPLEphem, OutfitError};
+use outfit::{DifferentialCorrectionConfig, FitIOD, FitLSQ, Gauss, JPLEphem, OutfitError};
 use photom::observation_dataset::ObsDataset;
 use photom::observer::error_model::ObsErrorModel;
 use photom::TrajId;
@@ -55,16 +55,16 @@ fn main() -> Result<(), OutfitError> {
     // RMS. Each triplet is tried with several Monte-Carlo noise realizations
     // to average out astrometric noise; `max_obs_for_triplets` caps how many
     // of this trajectory's observations are considered when forming triplets.
-    let iod_params = IODParams::builder()
+    let gauss = Gauss::builder()
         .n_noise_realizations(10)
         .noise_scale(1.1)
         .max_obs_for_triplets(130)
         .max_triplets(30)
         .build()?;
     let iod_result = obs_dataset.clone().fit_full_iod(
+        &gauss,
         &jpl_ephem,
         &ut1_provider,
-        &iod_params,
         ObsErrorModel::FCCT14,
         &mut StdRng::seed_from_u64(42),
     )?;
@@ -95,7 +95,7 @@ fn main() -> Result<(), OutfitError> {
         &jpl_ephem,
         &ut1_provider,
         ObsErrorModel::FCCT14,
-        &iod_params,
+        &gauss,
         &diff_cor_config,
         Some(&iod_result),
         &mut StdRng::seed_from_u64(42),
@@ -134,7 +134,7 @@ fn main() -> Result<(), OutfitError> {
         &jpl_ephem,
         &ut1_provider,
         ObsErrorModel::FCCT14,
-        &iod_params,
+        &gauss,
         &nbody_diff_cor_config,
         Some(&iod_result),
         &mut StdRng::seed_from_u64(42),

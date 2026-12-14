@@ -8,11 +8,11 @@ mod common;
 
 use approx::assert_relative_eq;
 use hifitime::ut1::Ut1Provider;
-use outfit::initial_orbit_determination::IODParams;
 use outfit::jpl_ephem::download_jpl_file::EphemFileSource;
 use outfit::orbit_type::keplerian_element::KeplerianElements;
 use outfit::orbit_type::OrbitalElements;
 use outfit::FitIOD;
+use outfit::Gauss;
 use outfit::{FullOrbitResult, JPLEphem};
 use photom::observation_dataset::ObsDataset;
 use photom::observer::error_model::ObsErrorModel;
@@ -96,7 +96,7 @@ fn load_horizon_ephem() -> JPLEphem {
         .expect("failed to load the DE440 ephemeris through the in-house Horizon reader")
 }
 
-fn build_test_fixtures() -> (JPLEphem, Ut1Provider, ObsDataset, IODParams) {
+fn build_test_fixtures() -> (JPLEphem, Ut1Provider, ObsDataset, Gauss) {
     let ut1_provider = common::load_ut1();
 
     let jpl_ephem: JPLEphem = load_horizon_ephem();
@@ -110,7 +110,7 @@ fn build_test_fixtures() -> (JPLEphem, Ut1Provider, ObsDataset, IODParams) {
         panic!("Failed to load observation datasets: {:?}", errors);
     }
 
-    let iod_params = IODParams::builder()
+    let gauss = Gauss::builder()
         .n_noise_realizations(10)
         .noise_scale(1.1)
         .max_obs_for_triplets(130)
@@ -118,7 +118,7 @@ fn build_test_fixtures() -> (JPLEphem, Ut1Provider, ObsDataset, IODParams) {
         .build()
         .unwrap();
 
-    (jpl_ephem, ut1_provider, obs_dataset, iod_params)
+    (jpl_ephem, ut1_provider, obs_dataset, gauss)
 }
 
 fn assert_iod_results(mut full_orbit: FullOrbitResult, test_epsilon: f64, test_max_relative: f64) {
@@ -173,13 +173,13 @@ fn test_gauss_iod() {
     let test_epsilon = 1e-11;
     let test_max_relative = 1e-11;
 
-    let (jpl_ephem, ut1_provider, obs_dataset, iod_params) = build_test_fixtures();
+    let (jpl_ephem, ut1_provider, obs_dataset, gauss) = build_test_fixtures();
 
     let full_orbit = obs_dataset
         .fit_full_iod(
+            &gauss,
             &jpl_ephem,
             &ut1_provider,
-            &iod_params,
             ObsErrorModel::FCCT14,
             &mut StdRng::seed_from_u64(42),
         )
@@ -194,13 +194,13 @@ fn test_gauss_iod_parallel() {
     let test_epsilon = 1e-11;
     let test_max_relative = 1e-11;
 
-    let (jpl_ephem, ut1_provider, obs_dataset, iod_params) = build_test_fixtures();
+    let (jpl_ephem, ut1_provider, obs_dataset, gauss) = build_test_fixtures();
 
     let full_orbit = obs_dataset
         .fit_full_iod_parallel(
+            &gauss,
             &jpl_ephem,
             &ut1_provider,
-            &iod_params,
             ObsErrorModel::FCCT14,
             &mut StdRng::seed_from_u64(42),
         )

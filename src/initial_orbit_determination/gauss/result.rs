@@ -1,6 +1,6 @@
 //! # Gauss orbit determination result
 //!
-//! This module defines [`crate::initial_orbit_determination::gauss_result::GaussResult`], an enum representing the outcome of the
+//! This module defines [`crate::initial_orbit_determination::gauss::GaussResult`], an enum representing the outcome of the
 //! **Gauss initial orbit determination method** applied to a triplet of astrometric
 //! observations.  
 //! It encapsulates the orbital elements computed from the Gauss method and distinguishes
@@ -22,12 +22,12 @@
 //! ## Features
 //!
 //! - Query methods:
-//!   * [`crate::initial_orbit_determination::gauss_result::GaussResult::is_prelim`] – check if the result is a preliminary orbit.
-//!   * [`crate::initial_orbit_determination::gauss_result::GaussResult::is_corrected`] – check if the result includes refinement.
+//!   * [`crate::initial_orbit_determination::gauss::GaussResult::is_prelim`] – check if the result is a preliminary orbit.
+//!   * [`crate::initial_orbit_determination::gauss::GaussResult::is_corrected`] – check if the result includes refinement.
 //! - Accessors:
-//!   * [`crate::initial_orbit_determination::gauss_result::GaussResult::get_orbit`] – borrow the inner [`crate::orbit_type::OrbitalElements`].
-//!   * [`crate::initial_orbit_determination::gauss_result::GaussResult::as_inner`] – alias to `get_orbit`, for generic contexts.
-//!   * [`crate::initial_orbit_determination::gauss_result::GaussResult::into_inner`] – consume the enum and return the inner [`crate::orbit_type::OrbitalElements`].
+//!   * [`crate::initial_orbit_determination::gauss::GaussResult::get_orbit`] – borrow the inner [`crate::orbit_type::OrbitalElements`].
+//!   * [`crate::initial_orbit_determination::gauss::GaussResult::as_inner`] – alias to `get_orbit`, for generic contexts.
+//!   * [`crate::initial_orbit_determination::gauss::GaussResult::into_inner`] – consume the enum and return the inner [`crate::orbit_type::OrbitalElements`].
 //!
 //! Additionally, `GaussResult` implements [`Display`](std::fmt::Display) to provide a formatted,
 //! human-readable view of the result and its orbital elements.
@@ -39,7 +39,7 @@
 //! or [`FitIOD::fit_iod`](crate::FitIOD::fit_iod).
 //!
 //! ```rust,no_run
-//! use outfit::initial_orbit_determination::gauss_result::GaussResult;
+//! use outfit::initial_orbit_determination::gauss::GaussResult;
 //!
 //! fn handle_result(result: GaussResult) {
 //!     if result.is_corrected() {
@@ -181,7 +181,7 @@ impl GaussResult {
     ///
     /// Arguments
     /// -----------------
-    /// * `self` – The [`crate::initial_orbit_determination::gauss_result::GaussResult`] to be consumed.
+    /// * `self` – The [`crate::initial_orbit_determination::gauss::GaussResult`] to be consumed.
     ///
     /// Return
     /// ----------
@@ -189,7 +189,7 @@ impl GaussResult {
     ///
     /// See also
     /// ------------
-    /// * [`crate::initial_orbit_determination::gauss_result::GaussResult::get_orbit`] – Borrow instead of moving.
+    /// * [`crate::initial_orbit_determination::gauss::GaussResult::get_orbit`] – Borrow instead of moving.
     /// * [`crate::orbit_type::OrbitalElements::to_keplerian`] – Convert to Keplerian if needed.
     /// * [`OrbitalElements::to_equinoctial`] – Convert to equinoctial if needed.
     pub fn into_inner(self) -> OrbitalElements {

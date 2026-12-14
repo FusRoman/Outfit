@@ -7,7 +7,7 @@ use outfit::jpl_ephem::naif::naif_ids::{
 use outfit::{
     orbit_type::{equinoctial_element::EquinoctialElements, OrbitalElements},
     propagator::{NBodyConfig, PropagatorKind},
-    DifferentialCorrectionConfig, FitLSQ, IODParams, JPLEphem,
+    DifferentialCorrectionConfig, FitLSQ, Gauss, JPLEphem,
 };
 
 // Used only by the exact-oracle tests gated on the in-house ephemeris reader.
@@ -25,7 +25,7 @@ fn build_test_fixtures() -> (
     JPLEphem,
     Ut1Provider,
     ObsDataset,
-    IODParams,
+    Gauss,
     DifferentialCorrectionConfig,
 ) {
     build_test_fixtures_with(common::load_ephem())
@@ -59,7 +59,7 @@ fn build_test_fixtures_with(
     JPLEphem,
     Ut1Provider,
     ObsDataset,
-    IODParams,
+    Gauss,
     DifferentialCorrectionConfig,
 ) {
     let ut1_provider = common::load_ut1();
@@ -73,7 +73,7 @@ fn build_test_fixtures_with(
         panic!("Failed to load observation datasets: {:?}", errors);
     }
 
-    let iod_params = IODParams::builder()
+    let gauss = Gauss::builder()
         .n_noise_realizations(10)
         .noise_scale(1.1)
         .max_obs_for_triplets(130)
@@ -89,13 +89,7 @@ fn build_test_fixtures_with(
         ..DifferentialCorrectionConfig::default()
     };
 
-    (
-        jpl_ephem,
-        ut1_provider,
-        obs_dataset,
-        iod_params,
-        diff_cor_config,
-    )
+    (jpl_ephem, ut1_provider, obs_dataset, gauss, diff_cor_config)
 }
 
 /// Bound on the element drift of [`test_diff_cor`], as a fraction of the
@@ -127,7 +121,7 @@ const NR_COV_FRACTION: f64 = 1e-6;
 #[cfg(feature = "ephem-builtin")]
 #[test]
 fn test_diff_cor() {
-    let (jpl_ephem, ut1_provider, obs_dataset, iod_params, diff_cor_config) =
+    let (jpl_ephem, ut1_provider, obs_dataset, gauss, diff_cor_config) =
         build_test_fixtures_with(load_horizon_ephem());
 
     let full_orbit = obs_dataset
@@ -135,7 +129,7 @@ fn test_diff_cor() {
             &jpl_ephem,
             &ut1_provider,
             ObsErrorModel::FCCT14,
-            &iod_params,
+            &gauss,
             &diff_cor_config,
             None,
             &mut StdRng::seed_from_u64(42),
@@ -442,7 +436,7 @@ fn test_diff_cor() {
 /// propagator produces a self-consistent, converged orbit.
 #[test]
 fn test_diff_cor_nbody() {
-    let (jpl_ephem, ut1_provider, obs_dataset, iod_params, _) = build_test_fixtures();
+    let (jpl_ephem, ut1_provider, obs_dataset, gauss, _) = build_test_fixtures();
 
     // Perturbers: Sun (central body) + Jupiter (dominant perturber in the
     // main belt).  Using the same rms_divergence_ratio as the 2-body test
@@ -468,7 +462,7 @@ fn test_diff_cor_nbody() {
             &jpl_ephem,
             &ut1_provider,
             ObsErrorModel::FCCT14,
-            &iod_params,
+            &gauss,
             &diff_cor_config,
             None,
             &mut StdRng::seed_from_u64(42),
@@ -612,7 +606,7 @@ fn test_diff_cor_nbody() {
 #[test]
 #[ignore = "prints regenerated oracle literals for test_diff_cor_nbody_nonregression"]
 fn dump_nbody_nonregression_oracle() {
-    let (jpl_ephem, ut1_provider, obs_dataset, iod_params, _) =
+    let (jpl_ephem, ut1_provider, obs_dataset, gauss, _) =
         build_test_fixtures_with(load_horizon_ephem());
 
     let nbody_config = NBodyConfig {
@@ -635,7 +629,7 @@ fn dump_nbody_nonregression_oracle() {
             &jpl_ephem,
             &ut1_provider,
             ObsErrorModel::FCCT14,
-            &iod_params,
+            &gauss,
             &diff_cor_config,
             None,
             &mut StdRng::seed_from_u64(42),
@@ -729,7 +723,7 @@ fn dump_nbody_nonregression_oracle() {
 #[cfg(feature = "ephem-builtin")]
 #[test]
 fn test_diff_cor_nbody_nonregression() {
-    let (jpl_ephem, ut1_provider, obs_dataset, iod_params, _) =
+    let (jpl_ephem, ut1_provider, obs_dataset, gauss, _) =
         build_test_fixtures_with(load_horizon_ephem());
 
     let nbody_config = NBodyConfig {
@@ -753,7 +747,7 @@ fn test_diff_cor_nbody_nonregression() {
             &jpl_ephem,
             &ut1_provider,
             ObsErrorModel::FCCT14,
-            &iod_params,
+            &gauss,
             &diff_cor_config,
             None,
             &mut StdRng::seed_from_u64(42),

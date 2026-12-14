@@ -10,7 +10,7 @@
 //! - **Score** triplets with a spacing-based weight that favors near-uniform timing,
 //! - **Select** only the best candidates using a heap-based pruning strategy.
 //!
-//! The output is a small set of [`crate::initial_orbit_determination::gauss::GaussObs`] triplets, ready to be passed to
+//! The output is a small set of [`ObsTriplet`] values, ready to be passed to
 //! the Gauss preliminary-orbit routine.
 //!
 //! ## Workflow overview
@@ -18,9 +18,9 @@
 //! 1. **Sort in time** (in-place).
 //! 2. **Downsample** to at most *N* points with uniform coverage (always keep first/last).
 //! 3. **Enumerate** triplets `(i, j, k)` such that `dt_min ≤ t_k − t_i ≤ dt_max`.
-//! 4. **Score** each triplet with [`crate::initial_orbit_determination::triplet_generation::triplet_weight`], using `optimal_interval_time` as target spacing.
+//! 4. **Score** each triplet with [`crate::initial_orbit_determination::common::triplets::triplet_weight`], using `optimal_interval_time` as target spacing.
 //! 5. **Keep top-K** (lowest weight) using a `BinaryHeap` configured as a **max-heap**.
-//! 6. **Materialize** the winners as [`crate::initial_orbit_determination::gauss::GaussObs`] with precomputed observer positions.
+//! 6. **Materialize** the winners as [`ObsTriplet`] with precomputed observer positions.
 //!
 //! ## Complexity & performance
 //!
@@ -40,7 +40,7 @@
 //! ## Example
 //!
 //! ```rust,ignore
-//! use outfit::initial_orbit_determination::triplet_generation::generate_triplets;
+//! use outfit::initial_orbit_determination::common::triplets::generate_triplets;
 //!
 //! // Your observations loaded elsewhere (sorted by ascending epoch):
 //! let obs: Vec<&Observation> = unimplemented!();
@@ -68,12 +68,15 @@
 //!
 //! ## See also
 //!
-//! - [`crate::initial_orbit_determination::triplet_generation::generate_triplets`] – Core function assembling and ranking triplets.
-//! - [`crate::initial_orbit_determination::triplet_generation::triplet_weight`] – Spacing-based scoring rule.
-//! - [`crate::initial_orbit_determination::gauss::GaussObs`] – Triplet container consumed by the Gauss IOD solver.
+//! - [`crate::initial_orbit_determination::common::triplets::generate_triplets`] – Core function assembling and ranking triplets.
+//! - [`crate::initial_orbit_determination::common::triplets::triplet_weight`] – Spacing-based scoring rule.
+//! - [`ObsTriplet`] – Triplet container consumed by the triplet-based IOD solvers.
 //! - `ObservationsExt::compute_triplets` – Higher-level wrapper (internal API).
 
 pub mod index_generator;
+mod obs_triplet;
+
+pub use obs_triplet::ObsTriplet;
 
 use nalgebra::{Matrix3, Vector3};
 use photom::observation_dataset::observation::Observation;
@@ -81,9 +84,8 @@ use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 
 use crate::cache::OutfitCache;
-use crate::initial_orbit_determination::gauss::GaussObs;
-use crate::initial_orbit_determination::triplet_generation::index_generator::TripletIndexGenerator;
-use crate::IODParams;
+use crate::initial_orbit_determination::common::params::TripletSelection;
+use crate::initial_orbit_determination::common::triplets::index_generator::TripletIndexGenerator;
 
 /// Internal structure holding a weighted observation triplet during selection.
 ///
@@ -293,25 +295,25 @@ fn s_gap(dt: f64, inv_dtw: f64) -> f64 {
 /// 4. **Best-K selection** – A bounded **max-heap** retains only the `max_triplet`
 ///    lowest-weight candidates (the heap's `peek()` is the current **worst**).
 /// 5. **Materialization** – Only for the selected indices, we re-borrow `observations`
-///    immutably and build [`GaussObs`] with precomputed observer heliocentric columns.
+///    immutably and build [`ObsTriplet`] with precomputed observer heliocentric columns.
 ///
 /// # Design notes
 ///
 /// - The input slice must be **sorted in ascending time order** before this call.
 /// - Enumeration and scoring happen on reduced epoch indices owned by the generator,
 ///   so there are **no overlapping borrows** of `observations`.
-/// - The final `Vec<GaussObs>` is **sorted by increasing weight** (best first).
+/// - The final `Vec<ObsTriplet>` is **sorted by increasing weight** (best first).
 ///
 /// # Arguments
 ///
 /// - `observations`         – Time-sorted observation slice (ascending epoch).
 /// - `cache`                – Precomputed heliocentric observer positions.
-/// - `params`               – IOD parameters controlling time bounds, downsampling cap,
+/// - `params`               – Triplet selection settings: time bounds, downsampling cap,
 ///   optimal spacing, and the best-K limit.
 ///
 /// # Return
 ///
-/// - A `Vec<GaussObs>` of length `≤ max_triplet`, sorted by **ascending** heuristic weight.
+/// - A `Vec<ObsTriplet>` of length `≤ max_triplet`, sorted by **ascending** heuristic weight.
 ///
 /// # Complexity
 ///
@@ -324,12 +326,12 @@ fn s_gap(dt: f64, inv_dtw: f64) -> f64 {
 ///
 /// * [`TripletIndexGenerator`] – Streams time-feasible reduced indices lazily.
 /// * [`triplet_weight`] – Heuristic favoring evenly spaced triplets around a target gap.
-/// * [`GaussObs::realizations_iter`] – Lazy Monte-Carlo perturbations per triplet.
+/// * [`ObsTriplet::realizations_iter`] – Lazy Monte-Carlo perturbations per triplet.
 pub fn generate_triplets(
     observations: &[&Observation],
     cache: &OutfitCache,
-    params: &IODParams,
-) -> Vec<GaussObs> {
+    params: &TripletSelection,
+) -> Vec<ObsTriplet> {
     if params.max_triplets == 0 || observations.len() < 3 {
         return Vec::new();
     }
@@ -347,12 +349,12 @@ pub fn generate_triplets(
     let inv_dtw = params.optimal_interval_time.recip();
     let best_k = collect_best_k_triplets(&mut index_gen, k_cap, inv_dtw);
 
-    // --- Phase 2: materialize GaussObs for the selected indices.
+    // --- Phase 2: materialize ObsTriplet for the selected indices.
     // Indices in WeightedTriplet refer directly into the downsampled view of
     // `observations` — no remapping is needed.
     best_k
         .into_iter()
-        .map(|wt| build_gauss_obs(cache, observations, wt))
+        .map(|wt| build_triplet(cache, observations, wt))
         .collect()
 }
 
@@ -407,15 +409,15 @@ fn collect_best_k_triplets(
     result
 }
 
-/// Materialize a single [`GaussObs`] from a [`WeightedTriplet`].
+/// Materialize a single [`ObsTriplet`] from a [`WeightedTriplet`].
 ///
 /// Indices in `wt` map directly into `observations` — no remapping is needed
 /// since [`TripletIndexGenerator`] works on the input slice as-is.
-fn build_gauss_obs(
+fn build_triplet(
     cache: &OutfitCache,
     observations: &[&Observation],
     wt: WeightedTriplet,
-) -> GaussObs {
+) -> ObsTriplet {
     let o1 = &observations[wt.first_idx];
     let o2 = &observations[wt.middle_idx];
     let o3 = &observations[wt.last_idx];
@@ -430,7 +432,7 @@ fn build_gauss_obs(
     let (o2_ra, o2_dec) = (o2.equ_coord().ra, o2.equ_coord().dec);
     let (o3_ra, o3_dec) = (o3.equ_coord().ra, o3.equ_coord().dec);
 
-    GaussObs::with_observer_position(
+    ObsTriplet::new(
         Vector3::new(wt.first_idx, wt.middle_idx, wt.last_idx),
         Vector3::new(o1_ra, o2_ra, o3_ra),
         Vector3::new(o1_dec, o2_dec, o3_dec),
@@ -447,7 +449,6 @@ mod triplets_iod_tests {
     fn test_compute_triplets() {
         use crate::cache::OutfitCache;
         use crate::test_fixture::{DATASET_2015AB, JPL_EPHEM_HORIZON, UT1_PROVIDER};
-        use crate::IODParams;
         use photom::observer::error_model::{ModelCorrection, ObsErrorModel};
 
         // The error model must be set before building the cache.
@@ -470,13 +471,12 @@ mod triplets_iod_tests {
             "trajectory must have at least 3 observations"
         );
 
-        let params = IODParams {
+        let params = TripletSelection {
             dt_min: 0.03,
             dt_max_triplet: 150.0,
             optimal_interval_time: 20.0,
             max_obs_for_triplets: traj.len(),
             max_triplets: 10,
-            ..Default::default()
         };
 
         let triplets = generate_triplets(&traj, &cache, &params);
@@ -517,7 +517,7 @@ mod triplets_iod_tests {
 
     mod downsampling_observations_tests {
 
-        use crate::initial_orbit_determination::triplet_generation::index_generator::downsample_uniform_with_edges;
+        use crate::initial_orbit_determination::common::triplets::index_generator::downsample_uniform_with_edges;
 
         #[test]
         fn returns_all_when_max_keep_ge_n() {

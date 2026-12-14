@@ -29,14 +29,14 @@
 //!   * Solve the 8th-degree Gauss polynomial for the central topocentric distance,
 //!   * Reconstruct heliocentric positions,
 //!   * Estimate velocity via **Gibbs’ method**,
-//!   * Return a [`crate::initial_orbit_determination::gauss_result::GaussResult`] containing preliminary [`crate::orbit_type::OrbitalElements`] (not necessarily Keplerian).
+//!   * Return a [`crate::initial_orbit_determination::gauss::GaussResult`] containing preliminary [`crate::orbit_type::OrbitalElements`] (not necessarily Keplerian).
 //!
 //! - **Orbit refinement**
 //!   * [`crate::initial_orbit_determination::gauss::GaussObs::pos_and_vel_correction`] – Iterative update of positions and velocities,
 //!   * Apply filters on eccentricity and perihelion distance via [`crate::orb_elem::eccentricity_control`].
 //!
 //! - **Monte Carlo perturbations**
-//!   * [`crate::initial_orbit_determination::gauss::GaussObs::generate_noisy_realizations`] – Generate perturbed triplets by adding Gaussian noise
+//!   * [`crate::initial_orbit_determination::common::triplets::ObsTriplet::generate_noisy_realizations`] – Generate perturbed triplets by adding Gaussian noise
 //!     to RA/DEC, useful for uncertainty propagation and robustness analysis.
 //!
 //! ## Algorithm outline
@@ -50,7 +50,7 @@
 //!
 //! ## Output
 //!
-//! The primary result is a [`crate::initial_orbit_determination::gauss_result::GaussResult`] which stores the computed orbit as
+//! The primary result is a [`crate::initial_orbit_determination::gauss::GaussResult`] which stores the computed orbit as
 //! a generic [`crate::orbit_type::OrbitalElements`] value.  
 //! Depending on refinement, this may represent either:
 //! * a **Preliminary orbit** (direct Gauss solution), or
@@ -62,14 +62,14 @@
 //! use outfit::initial_orbit_determination::gauss::GaussObs;
 //! use outfit::orbit_type::{OrbitalElements, keplerian_element::KeplerianElements};
 //! use nalgebra::Vector3;
-//! use outfit::initial_orbit_determination::gauss_result::GaussResult;
-//! use outfit::initial_orbit_determination::IODParams;
+//! use outfit::initial_orbit_determination::gauss::GaussResult;
+//! use outfit::initial_orbit_determination::gauss::GaussParams;
 //!
 //! // Build GaussObs (here positions are assumed precomputed)
 //! let gauss: GaussObs = unimplemented!("Construct GaussObs from RA/DEC/time and observer state");
 //!
 //! // Run the preliminary orbit computation
-//! let result = gauss.prelim_orbit(&IODParams::default()).unwrap();
+//! let result = gauss.prelim_orbit(&GaussParams::default()).unwrap();
 //!
 //! // Match on the returned orbital-element representation
 //! match result {
@@ -97,9 +97,9 @@
 //! ## See also
 //!
 //! - [`crate::initial_orbit_determination::gauss::GaussObs`]
-//! - [`crate::initial_orbit_determination::gauss_result::GaussResult`]
+//! - [`crate::initial_orbit_determination::gauss::GaussResult`]
 //! - [`crate::orbit_type::OrbitalElements`]
-//! - [`crate::orbit_type::keplerian_element::KeplerianElements`](crate::orbit_type::keplerian_element::KeplerianElements)
+//! - [`crate::orbit_type::keplerian_element::KeplerianElements`]
 use std::ops::ControlFlow;
 
 use aberth::StopReason;
@@ -107,20 +107,19 @@ use nalgebra::Matrix3;
 use nalgebra::Vector3;
 use photom::Radians;
 use photom::MJDTT;
-use rand_distr::StandardNormal;
 use smallvec::SmallVec;
 
 use crate::constants::ROT_EQUMJ2000_TO_ECLMJ2000;
 use crate::constants::{GAUSS_GRAV, VLIGHT_AU};
 
-use crate::initial_orbit_determination::gauss_result::GaussResult;
-use crate::initial_orbit_determination::IODParams;
+use crate::initial_orbit_determination::common::triplets::ObsTriplet;
+use crate::initial_orbit_determination::gauss::GaussParams;
+use crate::initial_orbit_determination::gauss::GaussResult;
 use crate::kepler::velocity_correction_with_guess;
 use crate::orb_elem::eccentricity_control;
 use crate::orbit_type::OrbitalElements;
 use crate::outfit_errors::OutfitError;
 use aberth::aberth;
-use rand::Rng;
 
 /// Observation triplet structure for Gauss's initial orbit determination (IOD).
 ///
@@ -154,6 +153,18 @@ pub struct GaussObs {
     pub(crate) dec: Vector3<Radians>,
     pub(crate) time: Vector3<MJDTT>,
     pub(crate) observer_helio_position: Matrix3<f64>,
+}
+
+impl From<&ObsTriplet> for GaussObs {
+    fn from(triplet: &ObsTriplet) -> Self {
+        GaussObs {
+            idx_obs: triplet.idx_obs,
+            ra: triplet.ra,
+            dec: triplet.dec,
+            time: triplet.time,
+            observer_helio_position: triplet.observer_helio_position,
+        }
+    }
 }
 
 type GaussPrelimResult = Result<
@@ -284,158 +295,6 @@ impl GaussObs {
             time: mjd_time,
             observer_helio_position,
         }
-    }
-
-    /// Generate a lazy sequence of noisy triplet realizations for orbit determination.
-    ///
-    /// This iterator always yields the **original triplet first**, followed by
-    /// `n_realizations` additional synthetic copies where each RA/DEC coordinate
-    /// is perturbed by Gaussian noise. The noise model is:
-    ///
-    /// * Draw `z ~ N(0, 1)` (standard normal) independently for each coordinate,
-    /// * Scale by the 1-σ astrometric uncertainty times `noise_scale`,
-    /// * Add to the nominal RA/DEC value.
-    ///
-    /// This function is designed for **Monte Carlo propagation of measurement
-    /// errors** in the initial orbit determination (IOD) stage. The lazy design
-    /// avoids building a large intermediate `Vec` and allows consumers to
-    /// **short-circuit early** (e.g., once a sufficiently good orbit fit is found).
-    ///
-    /// Arguments
-    /// -----------------
-    /// * `errors_ra` – 1-σ RA uncertainties for the three observations (radians).
-    /// * `errors_dec` – 1-σ DEC uncertainties for the three observations (radians).
-    /// * `n_realizations` – Number of noisy copies to generate (excluding the original).
-    /// * `noise_scale` – Scalar multiplier applied to the uncertainties
-    ///   (e.g. `1.0` = nominal, `2.0` = twice the quoted error).
-    /// * `rng` – Random number generator used to draw standard normals.
-    ///
-    /// Return
-    /// ----------
-    /// * An iterator yielding `GaussObs` values on the fly, starting with the
-    ///   unperturbed triplet.
-    ///
-    /// See also
-    /// ------------
-    /// * [`generate_noisy_realizations`](crate::initial_orbit_determination::gauss::GaussObs::generate_noisy_realizations) – Eager version collecting all realizations into a `Vec`.
-    /// * [`GaussObs::prelim_orbit`] – Consumes each realization to compute a Gauss preliminary orbit.
-    /// * [`FitIOD::fit_iod`](crate::FitIOD::fit_iod) – High-level search loop that leverages this iterator with early pruning.
-    pub fn realizations_iter<'a, R: Rng + 'a>(
-        self,
-        errors_ra: &Vector3<f64>,
-        errors_dec: &Vector3<f64>,
-        n_realizations: usize,
-        noise_scale: f64,
-        rng: &'a mut R,
-    ) -> impl Iterator<Item = GaussObs> + 'a {
-        // Precompute scaled sigmas (σ × scale) to avoid redundant multiplications.
-        let s_ra = *errors_ra * noise_scale;
-        let s_dec = *errors_dec * noise_scale;
-
-        // Internal counter:
-        // i = 0 → original,
-        // 1..=n_realizations → noisy copies,
-        // > n_realizations → end of iteration.
-        let mut i = 0usize;
-
-        std::iter::from_fn(move || {
-            if i == 0 {
-                i += 1;
-                // Yield the exact original triplet first (no noise).
-                return Some(self.clone());
-            }
-            if i > n_realizations {
-                // All requested noisy realizations have been produced.
-                return None;
-            }
-            i += 1;
-
-            // --- Draw Gaussian noise ---
-            // For each RA/DEC coordinate: z ~ N(0, 1), then scale by σ.
-            let (z_ra0, z_ra1, z_ra2): (f64, f64, f64) = (
-                rng.sample(StandardNormal),
-                rng.sample(StandardNormal),
-                rng.sample(StandardNormal),
-            );
-            let (z_dec0, z_dec1, z_dec2): (f64, f64, f64) = (
-                rng.sample(StandardNormal),
-                rng.sample(StandardNormal),
-                rng.sample(StandardNormal),
-            );
-
-            // Apply perturbations independently to each of the 3 observations.
-            let ra = Vector3::new(
-                self.ra.x + z_ra0 * s_ra.x,
-                self.ra.y + z_ra1 * s_ra.y,
-                self.ra.z + z_ra2 * s_ra.z,
-            );
-            let dec = Vector3::new(
-                self.dec.x + z_dec0 * s_dec.x,
-                self.dec.y + z_dec1 * s_dec.y,
-                self.dec.z + z_dec2 * s_dec.z,
-            );
-
-            // Return a synthetic GaussObs realization
-            Some(GaussObs {
-                idx_obs: self.idx_obs,
-                ra,
-                dec,
-                time: self.time,
-                observer_helio_position: self.observer_helio_position,
-            })
-        })
-    }
-
-    /// Generate noisy variants of this `GaussObs` triplet by injecting Gaussian noise
-    /// into the right ascension (RA) and declination (DEC) coordinates, and
-    /// collect all results into a vector.
-    ///
-    /// This function is the **eager counterpart** of [`realizations_iter`](crate::initial_orbit_determination::gauss::GaussObs::realizations_iter): it builds
-    /// and returns a full `Vec<GaussObs>` in memory, containing:
-    ///
-    /// - The original, unperturbed triplet as the first element,
-    /// - Followed by `n_realizations` noisy copies where each RA/DEC coordinate is
-    ///   perturbed independently by Gaussian noise.
-    ///
-    /// The noise model is:
-    /// - Draw `z ~ N(0, 1)` independently for each coordinate,
-    /// - Multiply by the corresponding 1-σ uncertainty scaled by `noise_scale`,
-    /// - Add to the nominal RA/DEC value.
-    ///
-    /// Arguments
-    /// -----------------
-    /// * `errors_ra` – 1-σ RA uncertainties for the three observations (radians).
-    /// * `errors_dec` – 1-σ DEC uncertainties for the three observations (radians).
-    /// * `n_realizations` – Number of noisy versions to generate (excluding the original).
-    /// * `noise_scale` – Factor applied to uncertainties (e.g. `1.0` for nominal,
-    ///   >1.0 to simulate larger errors).
-    /// * `rng` – Random number generator used to sample standard normals.
-    ///
-    /// Return
-    /// ----------
-    /// * A vector of `GaussObs`:
-    ///   - First element = original triplet,
-    ///   - Remaining = noisy copies.
-    ///
-    /// See also
-    /// ------------
-    /// * [`realizations_iter`](crate::initial_orbit_determination::gauss::GaussObs::realizations_iter) – Lazy version that yields realizations on demand and
-    ///   supports early-stop pruning.
-    /// * [`GaussObs::prelim_orbit`] – Compute a preliminary Gauss solution from each realization.
-    /// * [`FitIOD::fit_iod`](crate::FitIOD::fit_iod) – End-to-end search that consumes realizations.
-    pub fn generate_noisy_realizations(
-        self,
-        errors_ra: &Vector3<f64>,
-        errors_dec: &Vector3<f64>,
-        n_realizations: usize,
-        noise_scale: f64,
-        rng: &mut impl Rng,
-    ) -> Vec<GaussObs> {
-        // Collect all items from the lazy iterator into a Vec.
-        // Less memory-efficient than the iterator version, but convenient when
-        // all realizations are needed at once.
-        self.realizations_iter(errors_ra, errors_dec, n_realizations, noise_scale, rng)
-            .collect()
     }
 
     /// Compute the direction cosine vector pointing toward the observed celestial body.
@@ -701,7 +560,7 @@ impl GaussObs {
     /// * [`VLIGHT_AU`] – speed of light in AU/day.
     pub fn position_vector_and_reference_epoch(
         &self,
-        iod_params: &IODParams,
+        iod_params: &GaussParams,
         unit_matrix: &Matrix3<f64>,
         unit_matinv: &Matrix3<f64>,
         vector_c: &Vector3<f64>,
@@ -710,7 +569,7 @@ impl GaussObs {
         let gcap = obs_pos_t * vector_c;
         let crhom = unit_matinv * gcap;
         let rho: Vector3<f64> = -crhom.component_div(vector_c);
-        if rho[1] < iod_params.min_rho2_au {
+        if rho[1] < iod_params.solver.min_rho2_au {
             return Err(OutfitError::SpuriousRootDetected);
         }
         let rho_unit = Matrix3::from_columns(&[
@@ -815,7 +674,7 @@ impl GaussObs {
     #[allow(clippy::too_many_arguments)]
     pub fn accept_root(
         &self,
-        iod_params: &IODParams,
+        iod_params: &GaussParams,
         root: f64,
         unit_matrix: &Matrix3<f64>,
         inv_unit_matrix: &Matrix3<f64>,
@@ -857,8 +716,8 @@ impl GaussObs {
         let (is_accepted, _, _, _) = eccentricity_control(
             &ast_pos_second_time,
             &asteroid_vel,
-            iod_params.max_perihelion_au,
-            iod_params.max_ecc,
+            iod_params.orbit_filter.max_perihelion_au,
+            iod_params.orbit_filter.max_ecc,
         )?;
 
         // Accept only orbits within eccentricity and perihelion limits
@@ -1029,7 +888,7 @@ impl GaussObs {
     #[allow(clippy::too_many_arguments)]
     fn try_accept_root(
         &self,
-        iod_params: &IODParams,
+        iod_params: &GaussParams,
         r2: f64,
         unit_m: &Matrix3<f64>,
         inv_unit_m: &Matrix3<f64>,
@@ -1115,10 +974,10 @@ impl GaussObs {
     /// ------------
     /// * [`prelim_orbit`](crate::initial_orbit_determination::gauss::GaussObs::prelim_orbit) – Picks a single “best” solution (corrected preferred).
     /// * [`pos_and_vel_correction`](crate::initial_orbit_determination::gauss::GaussObs::pos_and_vel_correction) – Iterative velocity update (Lagrange f/g).
-    /// * [`IODParams`] – Configuration parameters for the IOD process.
+    /// * [`GaussParams`] – Configuration parameters for the IOD process.
     pub fn prelim_orbit_all(
         &self,
-        iod_params: &IODParams,
+        iod_params: &GaussParams,
     ) -> Result<Vec<GaussResult>, OutfitError> {
         // 1) Core Gauss quantities
         let (tau1, tau3, unit_m, inv_unit_m, vec_a, vec_b) = self.gauss_prelim()?;
@@ -1140,12 +999,12 @@ impl GaussObs {
         // 3–5) Enumerate admissible roots → accept → correct (if possible) → push
         Self::visit_real_positive_roots(
             &poly,
-            iod_params.aberth_max_iter,
-            iod_params.aberth_eps,
-            iod_params.root_imag_eps,
+            iod_params.solver.aberth_max_iter,
+            iod_params.solver.aberth_eps,
+            iod_params.solver.root_imag_eps,
             |r2| {
                 // Cheap plausibility filter on r2 (optional)
-                if !(iod_params.r2_min_au..=iod_params.r2_max_au).contains(&r2) {
+                if !(iod_params.solver.r2_min_au..=iod_params.solver.r2_max_au).contains(&r2) {
                     return ControlFlow::Continue(());
                 }
 
@@ -1169,26 +1028,26 @@ impl GaussObs {
                             &v_pre,
                             &unit_m,
                             &inv_unit_m,
-                            iod_params.max_perihelion_au,
-                            iod_params.max_ecc,
-                            iod_params.newton_eps,
-                            iod_params.newton_max_it,
+                            iod_params.orbit_filter.max_perihelion_au,
+                            iod_params.orbit_filter.max_ecc,
+                            iod_params.solver.newton_eps,
+                            iod_params.solver.newton_max_it,
                         ) {
                             if let Some(res) = self.build_result(&pos_cor, &v_cor, epoch_cor, true)
                             {
-                                if solutions.len() < iod_params.max_tested_solutions {
+                                if solutions.len() < iod_params.solver.max_tested_solutions {
                                     solutions.push(res);
                                 }
                             }
                         } else if let Some(res) =
                             self.build_result(&pos_all, &v_pre, epoch_ref, false)
                         {
-                            if solutions.len() < iod_params.max_tested_solutions {
+                            if solutions.len() < iod_params.solver.max_tested_solutions {
                                 solutions.push(res);
                             }
                         }
 
-                        if solutions.len() >= iod_params.max_tested_solutions {
+                        if solutions.len() >= iod_params.solver.max_tested_solutions {
                             ControlFlow::Break(())
                         } else {
                             ControlFlow::Continue(())
@@ -1234,8 +1093,8 @@ impl GaussObs {
     /// ------------
     /// * [`prelim_orbit_all`](crate::initial_orbit_determination::gauss::GaussObs::prelim_orbit_all) – Enumerates and returns up to three acceptable solutions.
     /// * [`pos_and_vel_correction`](crate::initial_orbit_determination::gauss::GaussObs::pos_and_vel_correction) – Iterative velocity update (Lagrange f/g).
-    /// * [`IODParams`] – Configuration parameters for the IOD process.
-    pub fn prelim_orbit(&self, iod_params: &IODParams) -> Result<GaussResult, OutfitError> {
+    /// * [`GaussParams`] – Configuration parameters for the IOD process.
+    pub fn prelim_orbit(&self, iod_params: &GaussParams) -> Result<GaussResult, OutfitError> {
         let all = self.prelim_orbit_all(iod_params)?;
         if let Some(best_corr) = all
             .iter()
@@ -1283,7 +1142,7 @@ impl GaussObs {
     #[allow(clippy::too_many_arguments)]
     pub fn pos_and_vel_correction(
         &self,
-        iod_params: &IODParams,
+        iod_params: &GaussParams,
         asteroid_position: &Matrix3<f64>,
         asteroid_velocity: &Vector3<f64>,
         unit_matrix: &Matrix3<f64>,
@@ -1330,7 +1189,7 @@ impl GaussObs {
                 peri_max,
                 ecc_max,
                 psi_guess_01,
-                iod_params.kepler_eps,
+                iod_params.solver.kepler_eps,
             );
             let res_right = velocity_correction_with_guess(
                 &r3,
@@ -1340,7 +1199,7 @@ impl GaussObs {
                 peri_max,
                 ecc_max,
                 psi_guess_21,
-                iod_params.kepler_eps,
+                iod_params.solver.kepler_eps,
             );
 
             // Both sides must succeed; otherwise, try another outer iteration (or eventually give up).
@@ -1611,7 +1470,7 @@ pub(crate) mod gauss_test {
             vector_a[2] + vector_b[2] * r2m3,
         );
         let ast_pos = gauss.position_vector_and_reference_epoch(
-            &IODParams::default(),
+            &GaussParams::default(),
             &unit_matrix,
             &inv_unit_matrix,
             &vector_c,
@@ -1627,7 +1486,7 @@ pub(crate) mod gauss_test {
         );
         let (ast_pos, ref_epoch) = gauss
             .position_vector_and_reference_epoch(
-                &IODParams::default(),
+                &GaussParams::default(),
                 &unit_matrix,
                 &inv_unit_matrix,
                 &vector_c,
@@ -1731,7 +1590,7 @@ pub(crate) mod gauss_test {
             ),
         };
 
-        let binding = gauss.prelim_orbit(&IODParams::default()).unwrap();
+        let binding = gauss.prelim_orbit(&GaussParams::default()).unwrap();
         let prelim_orbit = binding.get_orbit();
 
         // This is the expected orbit based on the Orbfit software
@@ -1769,7 +1628,7 @@ pub(crate) mod gauss_test {
             .into(),
         };
 
-        let binding = a.prelim_orbit(&IODParams::default()).unwrap();
+        let binding = a.prelim_orbit(&GaussParams::default()).unwrap();
         let prelim_orbit_a = binding.get_orbit();
 
         let expected_orbit = OrbitalElements::Keplerian {
@@ -1819,7 +1678,7 @@ pub(crate) mod gauss_test {
             ),
         };
 
-        let binding = gauss.prelim_orbit(&IODParams::default()).unwrap();
+        let binding = gauss.prelim_orbit(&GaussParams::default()).unwrap();
         let prelim_orbit_b = binding.get_orbit();
 
         // This is the expected orbit based on the Orbfit software
@@ -1919,7 +1778,7 @@ pub(crate) mod gauss_test {
 
         let (new_ast_pos, new_ast_vel, corrected_epoch) = gauss
             .pos_and_vel_correction(
-                &IODParams::default(),
+                &GaussParams::default(),
                 &ast_pos,
                 &ast_vel,
                 &unit_matrix,
@@ -1956,147 +1815,5 @@ pub(crate) mod gauss_test {
         );
 
         assert_eq!(corrected_epoch, 57049.24233491307);
-    }
-
-    mod test_generate_noisy_realizations {
-        use super::*;
-
-        use nalgebra::vector;
-        use rand::{rngs::StdRng, SeedableRng};
-
-        #[test]
-        fn test_generate_noisy_realizations_count_and_identity() {
-            let gauss = GaussObs {
-                idx_obs: Vector3::new(0, 1, 2),
-                ra: vector![1.0, 2.0, 3.0],
-                dec: vector![0.1, 0.2, 0.3],
-                time: vector![59000.0, 59001.0, 59002.0],
-                observer_helio_position: Matrix3::identity(),
-            };
-
-            let errors_ra = vector![1e-6, 1e-6, 1e-6];
-            let errors_dec = vector![2e-6, 2e-6, 2e-6];
-
-            let mut rng = StdRng::seed_from_u64(42_u64); // seed for reproducibility
-
-            let realizations = gauss.clone().generate_noisy_realizations(
-                &errors_ra,
-                &errors_dec,
-                5,
-                1.0,
-                &mut rng,
-            );
-
-            assert_eq!(realizations.len(), 6); // 1 original + 5 noisy
-
-            // Check the original is preserved
-            assert_eq!(realizations[0].ra, gauss.ra);
-            assert_eq!(realizations[0].dec, gauss.dec);
-
-            // Check that at least one noisy version differs
-            let some_different = realizations[1..]
-                .iter()
-                .any(|g| g.ra != gauss.ra || g.dec != gauss.dec);
-            assert!(
-                some_different,
-                "Expected at least one noisy realization to differ"
-            );
-        }
-
-        #[test]
-        fn test_generate_noisy_realizations_with_zero_noise() {
-            let gauss = GaussObs {
-                idx_obs: Vector3::new(0, 1, 2),
-                ra: vector![1.5, 1.6, 1.7],
-                dec: vector![0.9, 1.0, 1.1],
-                time: vector![59000.0, 59001.0, 59002.0],
-                observer_helio_position: Matrix3::identity(),
-            };
-
-            let errors_ra = vector![0.0, 0.0, 0.0];
-            let errors_dec = vector![0.0, 0.0, 0.0];
-
-            let mut rng = StdRng::seed_from_u64(123);
-
-            let realizations = gauss.clone().generate_noisy_realizations(
-                &errors_ra,
-                &errors_dec,
-                3,
-                1.0,
-                &mut rng,
-            );
-
-            for g in realizations {
-                assert_eq!(g.ra, gauss.ra);
-                assert_eq!(g.dec, gauss.dec);
-            }
-        }
-
-        #[test]
-        fn test_no_noise() {
-            let gauss = GaussObs {
-                idx_obs: Vector3::new(0, 1, 2),
-                ra: vector![1.5, 1.6, 1.7],
-                dec: vector![0.9, 1.0, 1.1],
-                time: vector![59000.0, 59001.0, 59002.0],
-                observer_helio_position: Matrix3::identity(),
-            };
-
-            let errors_ra = vector![0.0, 0.0, 0.0];
-            let errors_dec = vector![0.0, 0.0, 0.0];
-
-            let mut rng = StdRng::seed_from_u64(123);
-
-            let realizations = gauss.clone().generate_noisy_realizations(
-                &errors_ra,
-                &errors_dec,
-                0,
-                1.0,
-                &mut rng,
-            );
-
-            assert_eq!(realizations.len(), 1); // Only the original observation
-            assert_eq!(realizations[0], gauss);
-        }
-
-        #[test]
-        fn test_generate_noisy_realizations_with_custom_scale() {
-            let gauss = GaussObs {
-                idx_obs: Vector3::new(0, 1, 2),
-                ra: vector![1.0, 1.1, 1.2],
-                dec: vector![0.5, 0.6, 0.7],
-                time: vector![59000.0, 59001.0, 59002.0],
-                observer_helio_position: Matrix3::identity(),
-            };
-
-            let errors_ra = vector![1e-6, 1e-6, 1e-6];
-            let errors_dec = vector![1e-6, 1e-6, 1e-6];
-
-            let mut rng_low = StdRng::seed_from_u64(42);
-            let mut rng_high = StdRng::seed_from_u64(42); // same seed
-
-            let low_noise = gauss.clone().generate_noisy_realizations(
-                &errors_ra,
-                &errors_dec,
-                1,
-                0.1,
-                &mut rng_low,
-            );
-            let high_noise = gauss.clone().generate_noisy_realizations(
-                &errors_ra,
-                &errors_dec,
-                1,
-                10.0,
-                &mut rng_high,
-            );
-
-            let diff_low = (low_noise[1].ra - gauss.ra).norm();
-            let diff_high = (high_noise[1].ra - gauss.ra).norm();
-
-            assert!(
-                diff_high > diff_low,
-                "High noise should cause greater deviation than low noise"
-            );
-        }
     }
 }

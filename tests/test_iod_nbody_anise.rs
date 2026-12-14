@@ -31,7 +31,7 @@ use outfit::orbit_type::{
 };
 use outfit::{
     propagator::{NBodyConfig, PropagatorKind},
-    DifferentialCorrectionConfig, FitIOD, FitLSQ, IODParams, JPLEphem,
+    DifferentialCorrectionConfig, FitIOD, FitLSQ, Gauss, JPLEphem,
 };
 use photom::TrajId;
 use photom::{observation_dataset::ObsDataset, observer::error_model::ObsErrorModel};
@@ -76,7 +76,7 @@ fn load_anise_ephem() -> JPLEphem {
     JPLEphem::from_anise(source).expect("failed to load the DE440 ephemeris through ANISE")
 }
 
-fn build_test_fixtures() -> (JPLEphem, Ut1Provider, ObsDataset, IODParams) {
+fn build_test_fixtures() -> (JPLEphem, Ut1Provider, ObsDataset, Gauss) {
     let ut1_provider = common::load_ut1();
 
     let jpl_ephem = load_anise_ephem();
@@ -90,7 +90,7 @@ fn build_test_fixtures() -> (JPLEphem, Ut1Provider, ObsDataset, IODParams) {
         panic!("Failed to load observation datasets: {errors:?}");
     }
 
-    let iod_params = IODParams::builder()
+    let gauss = Gauss::builder()
         .n_noise_realizations(10)
         .noise_scale(1.1)
         .max_obs_for_triplets(130)
@@ -98,7 +98,7 @@ fn build_test_fixtures() -> (JPLEphem, Ut1Provider, ObsDataset, IODParams) {
         .build()
         .unwrap();
 
-    (jpl_ephem, ut1_provider, obs_dataset, iod_params)
+    (jpl_ephem, ut1_provider, obs_dataset, gauss)
 }
 
 /// Compare two Keplerian element sets component-wise, each within `tol`.
@@ -123,13 +123,13 @@ fn equinoctial_close(a: &EquinoctialElements, b: &EquinoctialElements, tol: f64)
 
 #[test]
 fn gauss_iod_anise_matches_horizon_within_tolerance() {
-    let (jpl_ephem, ut1_provider, obs_dataset, iod_params) = build_test_fixtures();
+    let (jpl_ephem, ut1_provider, obs_dataset, gauss) = build_test_fixtures();
 
     let mut full_orbit = obs_dataset
         .fit_full_iod(
+            &gauss,
             &jpl_ephem,
             &ut1_provider,
-            &iod_params,
             ObsErrorModel::FCCT14,
             &mut StdRng::seed_from_u64(42),
         )
@@ -291,7 +291,7 @@ fn gauss_iod_anise_matches_horizon_within_tolerance() {
 
 #[test]
 fn nbody_diff_cor_anise_matches_horizon_within_tolerance() {
-    let (jpl_ephem, ut1_provider, obs_dataset, iod_params) = build_test_fixtures();
+    let (jpl_ephem, ut1_provider, obs_dataset, gauss) = build_test_fixtures();
 
     let nbody_config = NBodyConfig {
         perturbing_bodies: vec![
@@ -313,7 +313,7 @@ fn nbody_diff_cor_anise_matches_horizon_within_tolerance() {
             &jpl_ephem,
             &ut1_provider,
             ObsErrorModel::FCCT14,
-            &iod_params,
+            &gauss,
             &diff_cor_config,
             None,
             &mut StdRng::seed_from_u64(42),

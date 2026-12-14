@@ -28,8 +28,8 @@ use outfit::{
     orbit_type::OrbitalElements,
     propagator::{NBodyConfig, PropagatorKind},
     AberrationOrder, Combined, DifferentialCorrectionConfig, EphemerisConfig, EphemerisEntry,
-    EphemerisMode, EphemerisRequest, FitLSQ, FullOrbitResult, FullOrbitResultExt, Geometry,
-    IODParams, JPLEphem, OutfitError, Position,
+    EphemerisMode, EphemerisRequest, FitLSQ, FullOrbitResult, FullOrbitResultExt, Gauss, Geometry,
+    JPLEphem, OutfitError, Position,
 };
 use photom::{
     observation_dataset::{observation::Observation, ObsDataset},
@@ -44,7 +44,7 @@ fn build_fixtures() -> (
     JPLEphem,
     Ut1Provider,
     ObsDataset,
-    IODParams,
+    Gauss,
     DifferentialCorrectionConfig,
 ) {
     let ut1 = common::load_ut1();
@@ -62,7 +62,7 @@ fn build_fixtures() -> (
     // sites (the MPC observatory catalogue is loaded lazily on first access).
     let dataset = raw_dataset.with_error_model(ObsErrorModel::FCCT14);
 
-    let iod_params = IODParams::builder()
+    let gauss = Gauss::builder()
         .n_noise_realizations(10)
         .noise_scale(1.1)
         .max_obs_for_triplets(130)
@@ -75,7 +75,7 @@ fn build_fixtures() -> (
         ..DifferentialCorrectionConfig::default()
     };
 
-    (jpl, ut1, dataset, iod_params, diff_cor_config)
+    (jpl, ut1, dataset, gauss, diff_cor_config)
 }
 
 // ── Elementary helpers ────────────────────────────────────────────────────────
@@ -264,7 +264,7 @@ fn assert_median_below(seps: &mut [f64], label: &str, threshold_arcsec: f64) {
 /// - `Combined` / bulk geocentric (`At` mode)
 #[test]
 fn test_ephemeris_33803() {
-    let (jpl, ut1, dataset, iod_params, diff_cor_config) = build_fixtures();
+    let (jpl, ut1, dataset, gauss, diff_cor_config) = build_fixtures();
 
     let orbits = dataset
         .clone()
@@ -272,7 +272,7 @@ fn test_ephemeris_33803() {
             &jpl,
             &ut1,
             ObsErrorModel::FCCT14,
-            &iod_params,
+            &gauss,
             &diff_cor_config,
             None,
             &mut StdRng::seed_from_u64(42),
@@ -364,7 +364,7 @@ fn test_ephemeris_33803() {
 /// Test ephemeris requests for object **8467 Benoîtcarry**.
 #[test]
 fn test_ephemeris_8467() {
-    let (jpl, ut1, dataset, iod_params, diff_cor_config) = build_fixtures();
+    let (jpl, ut1, dataset, gauss, diff_cor_config) = build_fixtures();
 
     let orbits = dataset
         .clone()
@@ -372,7 +372,7 @@ fn test_ephemeris_8467() {
             &jpl,
             &ut1,
             ObsErrorModel::FCCT14,
-            &iod_params,
+            &gauss,
             &diff_cor_config,
             None,
             &mut StdRng::seed_from_u64(42),
@@ -436,7 +436,7 @@ fn test_ephemeris_8467() {
 /// `Position` test validates sub-arcsecond accuracy.
 #[test]
 fn test_ephemeris_2015ab() {
-    let (jpl, ut1, dataset, iod_params, diff_cor_config) = build_fixtures();
+    let (jpl, ut1, dataset, gauss, diff_cor_config) = build_fixtures();
 
     let orbits = dataset
         .clone()
@@ -444,7 +444,7 @@ fn test_ephemeris_2015ab() {
             &jpl,
             &ut1,
             ObsErrorModel::FCCT14,
-            &iod_params,
+            &gauss,
             &diff_cor_config,
             None,
             &mut StdRng::seed_from_u64(42),
@@ -508,7 +508,7 @@ fn test_ephemeris_2015ab() {
 /// Fit one trajectory with the N-body corrector and assert that the per-site
 /// apparent-position median residual is below `threshold_arcsec`.
 fn run_nbody_ephemeris_test(traj_id: TrajId, threshold_arcsec: f64) {
-    let (jpl, ut1, dataset, iod_params, base_config) = build_fixtures();
+    let (jpl, ut1, dataset, gauss, base_config) = build_fixtures();
     let diff_cor = nbody_diff_cor(&base_config);
 
     let orbits = dataset
@@ -517,7 +517,7 @@ fn run_nbody_ephemeris_test(traj_id: TrajId, threshold_arcsec: f64) {
             &jpl,
             &ut1,
             ObsErrorModel::FCCT14,
-            &iod_params,
+            &gauss,
             &diff_cor,
             None,
             &mut StdRng::seed_from_u64(42),
@@ -572,7 +572,7 @@ fn fit_all_lsq(
     dataset: ObsDataset,
     jpl: &JPLEphem,
     ut1: &Ut1Provider,
-    iod_params: &IODParams,
+    gauss: &Gauss,
     diff_cor_config: &DifferentialCorrectionConfig,
 ) -> FullOrbitResult {
     dataset
@@ -580,7 +580,7 @@ fn fit_all_lsq(
             jpl,
             ut1,
             ObsErrorModel::FCCT14,
-            iod_params,
+            gauss,
             diff_cor_config,
             None,
             &mut StdRng::seed_from_u64(42),
@@ -594,8 +594,8 @@ fn fit_all_lsq(
 /// observation epochs supplied via `At` mode.
 #[test]
 fn test_batch_compute_ephemerides_key_coverage() {
-    let (jpl, ut1, dataset, iod_params, diff_cor_config) = build_fixtures();
-    let orbits = fit_all_lsq(dataset.clone(), &jpl, &ut1, &iod_params, &diff_cor_config);
+    let (jpl, ut1, dataset, gauss, diff_cor_config) = build_fixtures();
+    let orbits = fit_all_lsq(dataset.clone(), &jpl, &ut1, &gauss, &diff_cor_config);
 
     let traj_ids = [
         TrajId::Int(33803),
@@ -652,8 +652,8 @@ fn test_batch_compute_ephemerides_key_coverage() {
 /// `FullOrbitResult` with one `Err` entry and one real orbit.
 #[test]
 fn test_batch_error_forwarding() {
-    let (jpl, ut1, dataset, iod_params, diff_cor_config) = build_fixtures();
-    let mut orbits = fit_all_lsq(dataset.clone(), &jpl, &ut1, &iod_params, &diff_cor_config);
+    let (jpl, ut1, dataset, gauss, diff_cor_config) = build_fixtures();
+    let mut orbits = fit_all_lsq(dataset.clone(), &jpl, &ut1, &gauss, &diff_cor_config);
 
     // Inject a synthetic failure for a fake trajectory id.
     let fake_id = TrajId::Int(99999);
@@ -698,8 +698,8 @@ fn test_batch_error_forwarding() {
 /// geometric quantities are in their expected ranges.
 #[test]
 fn test_batch_compute_ephemerides_combined() {
-    let (jpl, ut1, dataset, iod_params, diff_cor_config) = build_fixtures();
-    let orbits = fit_all_lsq(dataset.clone(), &jpl, &ut1, &iod_params, &diff_cor_config);
+    let (jpl, ut1, dataset, gauss, diff_cor_config) = build_fixtures();
+    let orbits = fit_all_lsq(dataset.clone(), &jpl, &ut1, &gauss, &diff_cor_config);
 
     let geo_obs = geocentric_observer();
     let traj_ids = [TrajId::Int(33803), TrajId::Int(8467)];
@@ -746,8 +746,8 @@ fn test_batch_compute_ephemerides_combined() {
 #[cfg(feature = "parallel")]
 #[test]
 fn test_batch_compute_ephemerides_parallel_matches_sequential() {
-    let (jpl, ut1, dataset, iod_params, diff_cor_config) = build_fixtures();
-    let orbits = fit_all_lsq(dataset.clone(), &jpl, &ut1, &iod_params, &diff_cor_config);
+    let (jpl, ut1, dataset, gauss, diff_cor_config) = build_fixtures();
+    let orbits = fit_all_lsq(dataset.clone(), &jpl, &ut1, &gauss, &diff_cor_config);
 
     let geo_obs = geocentric_observer();
     let all_epochs: Vec<Epoch> = [
