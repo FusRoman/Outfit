@@ -25,6 +25,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
   - `generate_triplets` returns `ObsTriplet` values (data only); the noise
     realizations (`realizations_iter`, `generate_noisy_realizations`) moved
     from `GaussObs` to `ObsTriplet`.
+  - `GaussObs` is removed, and the solver steps it exposed (`gauss_prelim`,
+    `coeff_eight_poly`, `solve_8poly`, `accept_root`, `gibbs_correction`,
+    `pos_and_vel_correction`, …) are now internal. To solve one triplet, build
+    an `ObsTriplet` (`ObsTriplet::new`) and call `Gauss::solve_all` (every
+    admissible solution) or `TripletIODMethod::solve_triplet` (the selected
+    one).
   - Numerical results are bit-for-bit identical to the previous version.
   - Migration:
 
@@ -38,6 +44,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
     | `ds.fit_full_iod(&jpl, &ut1, &params, model, rng)` | `ds.fit_full_iod(&gauss, &jpl, &ut1, model, rng)` |
     | `ds.fit_full_iod_parallel(&jpl, &ut1, &params, model, rng)` | `ds.fit_full_iod_parallel(&gauss, &jpl, &ut1, model, rng)` |
     | `ds.fit_lsq(&jpl, &ut1, model, &params, …)` | `ds.fit_lsq(&jpl, &ut1, model, &gauss, …)` |
+    | `GaussObs::with_observer_position(idx, ra, dec, t, pos).prelim_orbit(&params)` | `gauss.solve_triplet(&ObsTriplet::new(idx, ra, dec, t, pos))` |
+    | `gauss_obs.prelim_orbit_all(&params)` | `gauss.solve_all(&triplet)` |
 
 - **`UniversalPropagResult.psy` renamed to `universal_anomaly`**
   - Same value (the universal anomaly ψ, in AU^½), now under the name used by

@@ -7,8 +7,9 @@ use photom::{Radians, MJDTT};
 /// heliocentric position at each epoch.
 ///
 /// This is the input shared by every triplet-based IOD method (Gauss today).
-/// It holds data only: the methods turn it into their own solver state (for
-/// example [`GaussObs`](crate::initial_orbit_determination::gauss::GaussObs)).
+/// It holds data only; build one with [`ObsTriplet::new`] to run a method on
+/// observations that do not come from an
+/// [`ObsDataset`](photom::observation_dataset::ObsDataset).
 ///
 /// Index `i` of `ra`, `dec` and `time`, and column `i` of
 /// `observer_helio_position`, all describe the same observation. Observations

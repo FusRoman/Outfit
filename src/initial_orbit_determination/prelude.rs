@@ -18,7 +18,7 @@ pub use crate::initial_orbit_determination::{
         triplet_driver::{estimate_best_orbit_over_triplets, TripletIODMethod},
         triplets::{generate_triplets, ObsTriplet},
     },
-    gauss::{Gauss, GaussBuilder, GaussObs, GaussParams, GaussResult, GaussSolverParams},
+    gauss::{Gauss, GaussBuilder, GaussParams, GaussResult, GaussSolverParams},
     method::{IODContext, IODMethod},
     prepared::PreparedDataset,
 };

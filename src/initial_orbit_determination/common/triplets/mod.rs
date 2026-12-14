@@ -1,77 +1,31 @@
-//! # Triplet selection for Gauss Initial Orbit Determination (IOD)
+//! Selection of the observation triplets fed to the triplet-based IOD
+//! methods.
 //!
-//! Utilities to **thin**, **enumerate**, and **rank** triplets of astrometric
-//! observations prior to running the Gauss IOD solver.
+//! A trajectory with $n$ observations has $O(n^3)$ triplets; only a few of
+//! them, well spread in time, are worth solving. [`generate_triplets`]:
 //!
-//! ## What this module does
+//! 1. thins the (time-sorted) observations to at most `max_obs_for_triplets`,
+//!    always keeping the first and last ([`TripletIndexGenerator`]);
+//! 2. streams the triplets $(i, j, k)$ whose span $t_k - t_i$ lies in
+//!    `[dt_min, dt_max_triplet]`;
+//! 3. scores each one with [`triplet_weight`] (lower is better: both gaps
+//!    close to `optimal_interval_time`);
+//! 4. keeps the `max_triplets` best ones in a bounded max-heap;
+//! 5. returns them as [`ObsTriplet`] values, best first, with the observer
+//!    positions taken from the [`OutfitCache`].
 //!
-//! - **Downsample** dense time series to a representative subset while keeping endpoints,
-//! - **Generate** all valid triplets under configurable time-span constraints,
-//! - **Score** triplets with a spacing-based weight that favors near-uniform timing,
-//! - **Select** only the best candidates using a heap-based pruning strategy.
+//! Fewer than three observations, or `max_triplets = 0`, give no triplet.
 //!
-//! The output is a small set of [`ObsTriplet`] values, ready to be passed to
-//! the Gauss preliminary-orbit routine.
-//!
-//! ## Workflow overview
-//!
-//! 1. **Sort in time** (in-place).
-//! 2. **Downsample** to at most *N* points with uniform coverage (always keep first/last).
-//! 3. **Enumerate** triplets `(i, j, k)` such that `dt_min ≤ t_k − t_i ≤ dt_max`.
-//! 4. **Score** each triplet with [`crate::initial_orbit_determination::common::triplets::triplet_weight`], using `optimal_interval_time` as target spacing.
-//! 5. **Keep top-K** (lowest weight) using a `BinaryHeap` configured as a **max-heap**.
-//! 6. **Materialize** the winners as [`ObsTriplet`] with precomputed observer positions.
-//!
-//! ## Complexity & performance
-//!
-//! - Naïve enumeration scales as **O(n³)**.  
-//!   Downsampling plus early pruning reduces candidates dramatically for large `n`.
-//! - The heap keeps memory bounded to `O(max_triplet)`.
-//! - Weighting is **O(1)** per triplet.
-//!
-//! ## Configuration knobs (typical values)
-//!
-//! - `dt_min` *(days)*: **0.03** — minimum triplet span,
-//! - `dt_max` *(days)*: **150.0** — maximum triplet span,
-//! - `optimal_interval_time` *(days)*: **20.0** — ideal spacing for `(t₂−t₁)` and `(t₃−t₂)`,
-//! - `max_obs_for_triplets`: **100** — post-thinning observation cap,
-//! - `max_triplet`: **10** — number of best triplets to return.
-//!
-//! ## Example
-//!
-//! ```rust,ignore
-//! use outfit::initial_orbit_determination::common::triplets::generate_triplets;
-//!
-//! // Your observations loaded elsewhere (sorted by ascending epoch):
-//! let obs: Vec<&Observation> = unimplemented!();
-//! let cache: &OutfitCache = unimplemented!();
-//!
-//! // Build best triplets for Gauss IOD
-//! let triplets = generate_triplets(
-//!     &obs,
-//!     cache,
-//!     0.03,   // dt_min [days]
-//!     150.0,  // dt_max [days]
-//!     20.0,   // optimal_interval_time [days]
-//!     100,    // max_obs_for_triplets
-//!     10      // max_triplet
-//! );
-//!
-//! // Now pass `triplets` to your Gauss solver…
+//! ```rust,no_run
+//! use outfit::initial_orbit_determination::common::{
+//!     params::TripletSelection, triplets::generate_triplets,
+//! };
+//! # fn run(prepared: &outfit::PreparedDataset<'_>) -> Result<(), outfit::OutfitError> {
+//! let observations = prepared.trajectory(&"K09R05F".into())?;
+//! let triplets = generate_triplets(&observations, prepared.cache(), &TripletSelection::default());
+//! # Ok(())
+//! # }
 //! ```
-//!
-//! ## Guarantees & edge cases
-//!
-//! - Endpoints are **always preserved** by the downsampler.
-//! - If the input has fewer than three observations, triplet generation yields **no result**.
-//! - Triplet weights are strictly **lower-is-better**; ties are allowed.
-//!
-//! ## See also
-//!
-//! - [`crate::initial_orbit_determination::common::triplets::generate_triplets`] – Core function assembling and ranking triplets.
-//! - [`crate::initial_orbit_determination::common::triplets::triplet_weight`] – Spacing-based scoring rule.
-//! - [`ObsTriplet`] – Triplet container consumed by the triplet-based IOD solvers.
-//! - `ObservationsExt::compute_triplets` – Higher-level wrapper (internal API).
 
 pub mod index_generator;
 mod obs_triplet;
@@ -193,12 +147,7 @@ impl Ord for WeightedTriplet {
 /// * [`generate_triplets`] – Uses this weight to keep the best-K candidates.
 #[inline(always)]
 pub fn triplet_weight(time1: f64, time2: f64, time3: f64, dtw: f64) -> f64 {
-    // Precompute reciprocal once (one division instead of two on average).
-    let inv_dtw = dtw.recip();
-    // Gaps are positive if times are sorted.
-    let dt12 = time2 - time1;
-    let dt23 = time3 - time2;
-    s_gap(dt12, inv_dtw) + s_gap(dt23, inv_dtw)
+    triplet_weight_with_inv(time1, time2, time3, dtw.recip())
 }
 
 /// Compute the same spacing-based weight as [`triplet_weight`], but taking
@@ -275,14 +224,13 @@ fn s_gap(dt: f64, inv_dtw: f64) -> f64 {
     }
 }
 
-/// Generate and select **best-K** triplets of astrometric observations
-/// for Gauss Initial Orbit Determination (IOD), using a **lazy index stream**
-/// and a bounded **max-heap** on a spacing weight.
+/// Best-ranked observation triplets of a trajectory, using a **lazy index
+/// stream** and a bounded **max-heap** on a spacing weight.
 ///
 /// Overview
 /// -----------------
-/// This routine constructs good candidate triplets `(first, middle, last)` as inputs
-/// to the **Gauss method** while avoiding the `O(n³)` blow-up:
+/// This routine builds good candidate triplets `(first, middle, last)` for the
+/// triplet-based IOD methods while avoiding the `O(n³)` blow-up:
 ///
 /// 1. **Downsample (in `TripletIndexGenerator`)** – Observations are uniformly thinned
 ///    (keeping endpoints) to at most `max_obs_for_triplets`. The input slice is assumed
@@ -292,7 +240,7 @@ fn s_gap(dt: f64, inv_dtw: f64) -> f64 {
 ///    `dt_min ≤ t[k] − t[i] ≤ dt_max` with `i < j < k`.
 /// 3. **Weight scoring** – Each feasible triplet receives a weight via [`triplet_weight`],
 ///    favoring near-uniform spacing around `optimal_interval_time`.
-/// 4. **Best-K selection** – A bounded **max-heap** retains only the `max_triplet`
+/// 4. **Best-K selection** – A bounded **max-heap** retains only the `max_triplets`
 ///    lowest-weight candidates (the heap's `peek()` is the current **worst**).
 /// 5. **Materialization** – Only for the selected indices, we re-borrow `observations`
 ///    immutably and build [`ObsTriplet`] with precomputed observer heliocentric columns.
@@ -313,7 +261,7 @@ fn s_gap(dt: f64, inv_dtw: f64) -> f64 {
 ///
 /// # Return
 ///
-/// - A `Vec<ObsTriplet>` of length `≤ max_triplet`, sorted by **ascending** heuristic weight.
+/// - A `Vec<ObsTriplet>` of length `≤ max_triplets`, sorted by **ascending** heuristic weight.
 ///
 /// # Complexity
 ///

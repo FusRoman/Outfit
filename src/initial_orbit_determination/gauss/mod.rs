@@ -1,24 +1,65 @@
 //! Gauss method of initial orbit determination.
 //!
-//! The method computes an orbit from three observations: it solves a
-//! degree-8 polynomial for the topocentric distance at the central epoch,
-//! rebuilds the three heliocentric positions, estimates the velocity with
-//! Gibbs' formula and refines the state iteratively.
+//! The method computes a heliocentric orbit from three astrometric
+//! observations $(\alpha_i, \delta_i)$ at epochs $t_1 < t_2 < t_3$, with the
+//! heliocentric observer positions $\mathbf{q}_i$ known.
 //!
 //! * [`Gauss`] – The method, implementing [`IODMethod`] and
-//!   [`TripletIODMethod`]: pass it to any fitting entry point.
+//!   [`TripletIODMethod`]: pass it to any fitting entry point, or call
+//!   [`Gauss::solve_all`] / [`TripletIODMethod::solve_triplet`] on one
+//!   [`ObsTriplet`].
 //! * [`GaussParams`] / [`GaussBuilder`] – Its settings.
 //! * [`GaussResult`] – Its solution for one triplet (preliminary or
 //!   corrected orbit).
-//! * [`GaussObs`] – The solver for one triplet, for advanced use.
+//!
+//! ## Algorithm
+//!
+//! Notation: $\hat{s}_i$ the unit line of sight at epoch $i$, $S$ the matrix
+//! of the three lines of sight (one per column), $Q$ the matrix of observer
+//! positions, $\rho_i$ the unknown topocentric distances, so that the
+//! heliocentric positions are $\mathbf{r}_i = \mathbf{q}_i + \rho_i \hat{s}_i$.
+//! $k$ is the Gaussian gravitational constant and $\tau_i = k\,(t_i - t_2)$.
+//!
+//! 1. **Coplanarity.** Two-body positions satisfy
+//!    $c_1 \mathbf{r}_1 - \mathbf{r}_2 + c_3 \mathbf{r}_3 = 0$. Truncating the
+//!    $f$–$g$ series at order 2 gives $c(r_2) = a + b / r_2^3$ with $a, b$
+//!    functions of $\tau_1, \tau_3$ only.
+//! 2. **Degree-8 polynomial.** Solving the coplanarity condition for
+//!    $\rho_2$ and using $r_2 = |\mathbf{q}_2 + \rho_2 \hat{s}_2|$ gives
+//!    $$r_2^8 + c_6\, r_2^6 + c_3\, r_2^3 + c_0 = 0.$$
+//!    Descartes' rule of signs rules out triplets without a positive root;
+//!    the other roots are found with the Aberth–Ehrlich method.
+//! 3. **Positions.** For each real root $r_2$ in
+//!    `[r2_min_au, r2_max_au]`, $\rho = -(S^{-1} Q c) \oslash c$ gives the
+//!    three positions; a root with $\rho_2 <$ `min_rho2_au` is spurious. The
+//!    central epoch is corrected for light time: $t_2 - \rho_2 / c_{light}$.
+//! 4. **Velocity.** Gibbs' formula (Herrick–Gibbs form) estimates
+//!    $\mathbf{v}_2$ from the three positions. Orbits beyond `max_ecc` or
+//!    `max_perihelion_au` are rejected.
+//! 5. **Correction.** The state is refined iteratively with exact $f$–$g$
+//!    coefficients from the universal Kepler solution, until the positions
+//!    change by less than `newton_eps` (relative). If the correction fails,
+//!    the preliminary orbit is kept.
+//! 6. **Selection.** Up to `max_tested_solutions` roots are solved;
+//!    [`TripletIODMethod::solve_triplet`] returns the first corrected orbit,
+//!    else the first preliminary one.
+//!
+//! The orbital elements are expressed in the ecliptic mean J2000 frame, at
+//! the light-time corrected central epoch.
+//!
+//! ## References
+//!
+//! * Milani, A. & Gronchi, G. F. (2010), *Theory of Orbit Determination*,
+//!   Cambridge University Press, chapter 9.
+//! * The OrbFit software (`gaussn` routines), whose conventions this
+//!   implementation follows.
 
 pub mod params;
 pub mod result;
-pub mod solver;
+pub(crate) mod solver;
 
 pub use params::{GaussBuilder, GaussParams, GaussSolverParams};
 pub use result::GaussResult;
-pub use solver::GaussObs;
 
 use photom::observation_dataset::observation::Observation;
 use rand::Rng;
@@ -92,7 +133,7 @@ impl Gauss {
     /// [`TripletIODMethod::solve_triplet`] picks one of them (the first
     /// corrected orbit, else the first preliminary one).
     pub fn solve_all(&self, triplet: &ObsTriplet) -> Result<Vec<GaussResult>, OutfitError> {
-        GaussObs::from(triplet).prelim_orbit_all(&self.params)
+        solver::solve_all(triplet, &self.params)
     }
 }
 
@@ -131,7 +172,7 @@ impl TripletIODMethod for Gauss {
     }
 
     fn solve_triplet(&self, triplet: &ObsTriplet) -> Result<GaussResult, OutfitError> {
-        GaussObs::from(triplet).prelim_orbit(&self.params)
+        solver::solve(triplet, &self.params)
     }
 
     fn orbit_of(solution: &GaussResult) -> &OrbitalElements {

@@ -35,8 +35,9 @@
 //! ## Usage
 //!
 //! This type is returned by functions such as
-//! [`GaussObs::prelim_orbit`](crate::initial_orbit_determination::gauss::GaussObs::prelim_orbit)
-//! or [`FitIOD::fit_iod`](crate::FitIOD::fit_iod).
+//! [`Gauss::solve_all`](crate::initial_orbit_determination::gauss::Gauss::solve_all),
+//! [`TripletIODMethod::solve_triplet`](crate::initial_orbit_determination::common::triplet_driver::TripletIODMethod::solve_triplet)
+//! and, through [`FitOrbitResult`](crate::constants::FitOrbitResult), [`FitIOD::fit_iod`](crate::FitIOD::fit_iod).
 //!
 //! ```rust,no_run
 //! use outfit::initial_orbit_determination::gauss::GaussResult;
@@ -59,7 +60,7 @@
 //!
 //! - [`crate::orbit_type::OrbitalElements`] – Canonical orbital element sum type.
 //! - [`KeplerianElements`](crate::orbit_type::keplerian_element::KeplerianElements), [`EquinoctialElements`](crate::orbit_type::equinoctial_element::EquinoctialElements), [`CometaryElements`](crate::orbit_type::cometary_element::CometaryElements) – The three supported element forms.
-//! - [`GaussObs`](crate::initial_orbit_determination::gauss::GaussObs)
+//! - [`Gauss`](crate::initial_orbit_determination::gauss::Gauss) – The method producing it.
 //! - Milani & Gronchi (2010), *Theory of Orbit Determination*
 
 use crate::orbit_type::OrbitalElements;
@@ -94,7 +95,7 @@ use std::fmt;
 /// # See also
 /// * [`OrbitalElements`] – Sum type for canonical orbital elements.
 /// * [`KeplerianElements`](crate::orbit_type::keplerian_element::KeplerianElements), [`EquinoctialElements`](crate::orbit_type::equinoctial_element::EquinoctialElements), [`CometaryElements`](crate::orbit_type::cometary_element::CometaryElements) – Supported element forms.
-/// * [`GaussObs::prelim_orbit`](crate::initial_orbit_determination::gauss::GaussObs::prelim_orbit) – Main entry point that returns a `GaussResult`.
+/// * [`Gauss::solve_all`](crate::initial_orbit_determination::gauss::Gauss::solve_all) – Every Gauss solution of one triplet.
 #[derive(PartialEq, Clone, Debug)]
 pub enum GaussResult {
     PrelimOrbit(OrbitalElements),
