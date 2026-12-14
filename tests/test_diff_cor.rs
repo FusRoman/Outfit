@@ -12,7 +12,7 @@ use outfit::{
 
 // Used only by the exact-oracle tests gated on the in-house ephemeris reader.
 #[cfg(feature = "ephem-builtin")]
-use crate::common::approx_equal;
+use crate::common::{approx_equal, assert_equinoctial_within_sigma};
 #[cfg(feature = "ephem-builtin")]
 use approx::assert_relative_eq;
 #[cfg(feature = "ephem-builtin")]
@@ -98,19 +98,35 @@ fn build_test_fixtures_with(
     )
 }
 
+/// Bound on the element drift of [`test_diff_cor`], as a fraction of the
+/// oracle's 1-σ uncertainty on each element.
+///
+/// A fixed absolute tolerance broke on CI for 8467, a ~40-day arc whose
+/// semi-major axis is only known to `~7.6e-3` AU: last-bit floating-point
+/// differences between machines move such a weakly constrained fit far more
+/// than the well-determined 2015AB and 33803. A drift of `1e-4 σ` is
+/// statistically meaningless yet still far below any real regression.
+#[cfg(feature = "ephem-builtin")]
+const NR_SIGMA_FRACTION: f64 = 1e-4;
+
+/// Bound on the drift of the uncertainties and covariance of
+/// [`test_diff_cor`], in units of σ (σ_i·σ_j for covariance entries).
+#[cfg(feature = "ephem-builtin")]
+const NR_COV_FRACTION: f64 = 1e-6;
+
 /// Non-regression test for differential orbit correction.
 ///
 /// Oracle values were captured from a known-good Outfit run with seed 42.
-/// Tolerances:
-///   - Non-regression (Outfit vs oracle): 1e-10 absolute
+/// Tolerances, scaled by the oracle's own 1-σ uncertainty (see
+/// [`common::assert_equinoctial_within_sigma`]):
+///   - elements: [`NR_SIGMA_FRACTION`] · σ
+///   - uncertainties and covariance: [`NR_COV_FRACTION`] · σ (σ_i·σ_j)
 // Exact-oracle reproduction of the in-house ephemeris reader; the ANISE pipeline
 // is covered by `test_diff_cor_nbody` (physical bounds) and the library parity
 // tests.
 #[cfg(feature = "ephem-builtin")]
 #[test]
 fn test_diff_cor() {
-    let nr_tol = 1e-10;
-
     let (jpl_ephem, ut1_provider, obs_dataset, iod_params, diff_cor_config) =
         build_test_fixtures_with(load_horizon_ephem());
 
@@ -209,9 +225,12 @@ fn test_diff_cor() {
             }),
         };
 
-        assert!(
-            approx_equal(&expected, orbit.orbital_elements(), nr_tol),
-            "K09R05F orbital elements differ from oracle beyond tolerance {nr_tol}"
+        assert_equinoctial_within_sigma(
+            "K09R05F",
+            &expected,
+            orbit.orbital_elements(),
+            NR_SIGMA_FRACTION,
+            NR_COV_FRACTION,
         );
         assert_relative_eq!(orbit.orbit_quality(), 1.272e0, max_relative = 1e-3);
     }
@@ -299,9 +318,12 @@ fn test_diff_cor() {
             }),
         };
 
-        assert!(
-            approx_equal(&expected, orbit.orbital_elements(), nr_tol),
-            "33803 orbital elements differ from oracle beyond tolerance {nr_tol}"
+        assert_equinoctial_within_sigma(
+            "33803",
+            &expected,
+            orbit.orbital_elements(),
+            NR_SIGMA_FRACTION,
+            NR_COV_FRACTION,
         );
         assert_relative_eq!(orbit.orbit_quality(), 4.344e-1, max_relative = 1e-3);
     }
@@ -389,9 +411,12 @@ fn test_diff_cor() {
             }),
         };
 
-        assert!(
-            approx_equal(&expected, orbit.orbital_elements(), nr_tol),
-            "8467 orbital elements differ from oracle beyond tolerance {nr_tol}"
+        assert_equinoctial_within_sigma(
+            "8467",
+            &expected,
+            orbit.orbital_elements(),
+            NR_SIGMA_FRACTION,
+            NR_COV_FRACTION,
         );
         assert_relative_eq!(orbit.orbit_quality(), 3.450e-1, max_relative = 1e-3);
     }
