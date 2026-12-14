@@ -220,6 +220,181 @@ pub fn approx_equal(current: &OrbitalElements, other: &OrbitalElements, tol: f64
     }
 }
 
+/// Assert that a fitted equinoctial orbit reproduces an oracle within a
+/// fraction of the oracle's own 1-σ uncertainty.
+///
+/// A fixed absolute tolerance treats every element alike, whereas the
+/// sensitivity of a least-squares fit to last-bit floating-point differences
+/// (`libm`, FMA, CPU) scales with how weakly the data constrain each
+/// direction: a short, poorly constrained arc drifts more than a long one.
+/// Scaling every check by the oracle's 1-σ keeps the test hardware
+/// independent while staying strict where the orbit is well determined.
+///
+/// Checks, with `σ_i` the oracle's 1-σ uncertainty on element `i`:
+///
+/// * elements: `|Δx_i| ≤ sigma_fraction · σ_i`;
+/// * uncertainties: `|Δσ_i| ≤ cov_fraction · σ_i`;
+/// * covariance: `|ΔC_ij| ≤ cov_fraction · σ_i · σ_j`, i.e. a bound on the
+///   change of the correlation-normalised matrix, which stays meaningful for
+///   off-diagonal entries close to zero.
+///
+/// # Panics
+///
+/// Panics if either orbit is not equinoctial, if the oracle lacks an
+/// uncertainty, if exactly one side has a covariance, or if any bound is
+/// exceeded. The message names the worst element and covariance entry with
+/// their deviation in units of σ, so a CI failure reports the margin needed.
+#[allow(dead_code)]
+#[track_caller]
+pub fn assert_equinoctial_within_sigma(
+    label: &str,
+    expected: &OrbitalElements,
+    actual: &OrbitalElements,
+    sigma_fraction: f64,
+    cov_fraction: f64,
+) {
+    const NAMES: [&str; 6] = [
+        "semi_major_axis",
+        "eccentricity_sin_lon",
+        "eccentricity_cos_lon",
+        "tan_half_incl_sin_node",
+        "tan_half_incl_cos_node",
+        "mean_longitude",
+    ];
+
+    let (
+        OrbitalElements::Equinoctial {
+            elements: e_exp,
+            uncertainty: u_exp,
+            covariance: c_exp,
+        },
+        OrbitalElements::Equinoctial {
+            elements: e_act,
+            uncertainty: u_act,
+            covariance: c_act,
+        },
+    ) = (expected, actual)
+    else {
+        panic!("{label}: expected two equinoctial orbits, got {expected:?} and {actual:?}");
+    };
+
+    let u_exp = u_exp
+        .as_ref()
+        .unwrap_or_else(|| panic!("{label}: the oracle has no uncertainty to scale by"));
+    let sigma = [
+        u_exp.semi_major_axis,
+        u_exp.eccentricity_sin_lon,
+        u_exp.eccentricity_cos_lon,
+        u_exp.tan_half_incl_sin_node,
+        u_exp.tan_half_incl_cos_node,
+        u_exp.mean_longitude,
+    ];
+    let x_exp = [
+        e_exp.semi_major_axis,
+        e_exp.eccentricity_sin_lon,
+        e_exp.eccentricity_cos_lon,
+        e_exp.tan_half_incl_sin_node,
+        e_exp.tan_half_incl_cos_node,
+        e_exp.mean_longitude,
+    ];
+    let x_act = [
+        e_act.semi_major_axis,
+        e_act.eccentricity_sin_lon,
+        e_act.eccentricity_cos_lon,
+        e_act.tan_half_incl_sin_node,
+        e_act.tan_half_incl_cos_node,
+        e_act.mean_longitude,
+    ];
+
+    let mut failures = Vec::new();
+
+    // Elements, in units of σ.
+    let (worst_el, worst_el_dev) =
+        worst_deviation((0..6).map(|i| (i, (x_act[i] - x_exp[i]).abs() / sigma[i])));
+    if exceeds(worst_el_dev, sigma_fraction) {
+        failures.push(format!(
+            "element `{}` deviates by {worst_el_dev:.3e} σ (bound {sigma_fraction:.1e} σ): \
+             expected {}, got {}",
+            NAMES[worst_el], x_exp[worst_el], x_act[worst_el]
+        ));
+    }
+
+    // Uncertainties, in units of σ.
+    match u_act {
+        Some(u) => {
+            let s_act = [
+                u.semi_major_axis,
+                u.eccentricity_sin_lon,
+                u.eccentricity_cos_lon,
+                u.tan_half_incl_sin_node,
+                u.tan_half_incl_cos_node,
+                u.mean_longitude,
+            ];
+            let (worst, dev) =
+                worst_deviation((0..6).map(|i| (i, (s_act[i] - sigma[i]).abs() / sigma[i])));
+            if exceeds(dev, cov_fraction) {
+                failures.push(format!(
+                    "uncertainty on `{}` deviates by {dev:.3e} σ (bound {cov_fraction:.1e} σ): \
+                     expected {}, got {}",
+                    NAMES[worst], sigma[worst], s_act[worst]
+                ));
+            }
+        }
+        None => failures.push("the fitted orbit has no uncertainty".to_string()),
+    }
+
+    // Covariance, normalised by σ_i·σ_j.
+    match (c_exp, c_act) {
+        (None, None) => {}
+        (Some(c_exp), Some(c_act)) => {
+            let ((i, j), dev) = worst_deviation((0..6).flat_map(|i| {
+                (0..6).map(move |j| {
+                    let dev =
+                        (c_act.matrix[(i, j)] - c_exp.matrix[(i, j)]).abs() / (sigma[i] * sigma[j]);
+                    ((i, j), dev)
+                })
+            }));
+            if exceeds(dev, cov_fraction) {
+                failures.push(format!(
+                    "covariance entry ({}, {}) deviates by {dev:.3e} σ_i·σ_j (bound \
+                     {cov_fraction:.1e}): expected {}, got {}",
+                    NAMES[i],
+                    NAMES[j],
+                    c_exp.matrix[(i, j)],
+                    c_act.matrix[(i, j)]
+                ));
+            }
+        }
+        (Some(_), None) => failures.push("the fitted orbit has no covariance".to_string()),
+        (None, Some(_)) => failures.push("the oracle has no covariance".to_string()),
+    }
+
+    assert!(
+        failures.is_empty(),
+        "{label}: fitted orbit differs from the oracle:\n  - {}",
+        failures.join("\n  - ")
+    );
+}
+
+/// `true` when `deviation` is above `bound` or is NaN (a NaN must fail).
+#[allow(dead_code)]
+fn exceeds(deviation: f64, bound: f64) -> bool {
+    deviation.is_nan() || deviation > bound
+}
+
+/// Largest deviation of `items`, with its key; a NaN deviation wins so that it
+/// is always reported instead of being skipped by `>` comparisons.
+#[allow(dead_code)]
+fn worst_deviation<K: Copy + Default>(items: impl Iterator<Item = (K, f64)>) -> (K, f64) {
+    items.fold((K::default(), 0.0), |acc, cur| {
+        if acc.1.is_nan() || !(cur.1.is_nan() || cur.1 > acc.1) {
+            acc
+        } else {
+            cur
+        }
+    })
+}
+
 /// Compare two optional [`OrbitalCovariance`] matrices entry-wise within `tol`.
 ///
 /// * `(None, None)` → `true`

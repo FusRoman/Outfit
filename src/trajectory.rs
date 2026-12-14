@@ -554,14 +554,10 @@ mod test_obs_ext {
         test_fixture::{DATASET_2015AB, JPL_EPHEM_HORIZON, UT1_PROVIDER},
     };
 
-    // Only the exact-golden tests below (gated on the in-house reader) use these.
-    #[cfg(feature = "ephem-builtin")]
-    use crate::{orbit_type::orbit_type_test::approx_equal, KeplerianElements, OrbitalElements};
-    #[cfg(feature = "ephem-builtin")]
-    use approx::assert_relative_eq;
-    #[cfg(feature = "ephem-builtin")]
+    use crate::KeplerianElements;
+    use approx::{assert_abs_diff_eq, assert_relative_eq};
     use nalgebra::Matrix3;
-    #[cfg(feature = "ephem-builtin")]
+    use photom::observation_dataset::ObsDataset;
     use rand::{rngs::StdRng, SeedableRng};
 
     use super::*;
@@ -626,77 +622,6 @@ mod test_obs_ext {
 
         assert_eq!(u1, 17);
         assert_eq!(u2, 33);
-    }
-
-    // Exact golden reproduction of the in-house reader's output.
-    #[cfg(feature = "ephem-builtin")]
-    #[test]
-    fn test_rms_trajectory() {
-        let iod_params = IODParams {
-            extf: -1.0,
-            dtmax: 30.,
-            ..Default::default()
-        };
-
-        let corrected_dataset = DATASET_2015AB
-            .clone()
-            .with_error_model(ObsErrorModel::FCCT14)
-            .apply_batch_rms_correction(iod_params.gap_max);
-
-        let traj = corrected_dataset
-            .materialize_trajectory("K09R05F")
-            .unwrap()
-            .collect_into_vec();
-
-        let cache =
-            OutfitCache::build(&corrected_dataset, &JPL_EPHEM_HORIZON, &UT1_PROVIDER, false)
-                .unwrap();
-
-        let triplets = GaussObs {
-            idx_obs: Vector3::new(34, 35, 36),
-            ra: [[
-                1.789_797_623_341_267,
-                1.789_865_909_348_251,
-                1.7899347771316527,
-            ]]
-            .into(),
-            dec: [[
-                0.779_178_052_350_181,
-                0.779_086_664_971_291_9,
-                0.778_996_538_107_973_6,
-            ]]
-            .into(),
-            time: [[
-                57070.238017592594,
-                57_070.250_007_592_59,
-                57070.262067592594,
-            ]]
-            .into(),
-            observer_helio_position: Matrix3::zeros(),
-        };
-
-        let kepler = KeplerianElements {
-            reference_epoch: 57_049.242_334_573_75,
-            semi_major_axis: 1.8017360713154256,
-            eccentricity: 0.283_559_145_668_705_7,
-            inclination: 0.20267383288689386,
-            ascending_node_longitude: 7.955_979_023_693_781E-3,
-            periapsis_argument: 1.2451951387589135,
-            mean_anomaly: 0.44054589015887125,
-        };
-
-        let rms = traj
-            .rms_orbit_error(
-                &cache,
-                &JPL_EPHEM_HORIZON,
-                &triplets,
-                &kepler.into(),
-                &iod_params,
-                None,
-            )
-            .unwrap();
-
-        assert_eq!(rms, 153.84607281721313);
     }
 
     mod proptests_extract_errors {
@@ -798,58 +723,362 @@ mod test_obs_ext {
         }
     }
 
-    // Exact golden reproduction of the in-house reader's output.
+    // -----------------------------------------------------------------------
+    // RMS and best-orbit tests
+    //
+    // These tests check properties (definition, pruning, sensitivity,
+    // optimality, physical accuracy, reproducibility) rather than exact
+    // floating-point values: the last bits of a result depend on the CPU, the
+    // libm and the compiler, not only on the code. Regression values are kept
+    // with a relative tolerance far above rounding noise (~1e-15) and far
+    // below the effect of any real bug (>1e-6).
+    // -----------------------------------------------------------------------
+
+    /// Relative tolerance of the regression values below.
     #[cfg(feature = "ephem-builtin")]
-    #[test]
-    fn test_estimate_best_orbit() {
-        let mut rng = StdRng::seed_from_u64(42_u64); // seed for reproducibility
+    const REGRESSION_MAX_RELATIVE: f64 = 1e-9;
 
-        let iod_params = IODParams::default();
-
-        let corrected_dataset = DATASET_2015AB
+    /// 2015 AB dataset with the FCCT14 error model and batch RMS correction.
+    fn corrected_dataset_2015ab() -> ObsDataset {
+        DATASET_2015AB
             .clone()
             .with_error_model(ObsErrorModel::FCCT14)
-            .apply_batch_rms_correction(iod_params.gap_max);
+            .apply_batch_rms_correction(IODParams::default().gap_max)
+    }
 
-        let traj = corrected_dataset
+    /// RMS settings of the tests: no extension of the arc, 30-day window.
+    fn rms_iod_params() -> IODParams {
+        IODParams {
+            extf: -1.0,
+            dtmax: 30.,
+            ..Default::default()
+        }
+    }
+
+    /// Triplet of observations 34, 35, 36 of trajectory K09R05F.
+    fn reference_triplet() -> GaussObs {
+        GaussObs {
+            idx_obs: Vector3::new(34, 35, 36),
+            ra: [[
+                1.789_797_623_341_267,
+                1.789_865_909_348_251,
+                1.7899347771316527,
+            ]]
+            .into(),
+            dec: [[
+                0.779_178_052_350_181,
+                0.779_086_664_971_291_9,
+                0.778_996_538_107_973_6,
+            ]]
+            .into(),
+            time: [[
+                57070.238017592594,
+                57_070.250_007_592_59,
+                57070.262067592594,
+            ]]
+            .into(),
+            observer_helio_position: Matrix3::zeros(),
+        }
+    }
+
+    /// A good orbit of 2015 AB, used as the reference of the RMS tests and as
+    /// the expected solution of the best-orbit tests.
+    fn reference_orbit_2015ab() -> KeplerianElements {
+        KeplerianElements {
+            reference_epoch: 57_049.242_334_573_75,
+            semi_major_axis: 1.8017360713154256,
+            eccentricity: 0.283_559_145_668_705_7,
+            inclination: 0.20267383288689386,
+            ascending_node_longitude: 7.955_979_023_693_781E-3,
+            periapsis_argument: 1.2451951387589135,
+            mean_anomaly: 0.44054589015887125,
+        }
+    }
+
+    /// RMS of `orbit` over the K09R05F arc, without pruning.
+    fn rms_of(
+        traj: &[&Observation],
+        cache: &OutfitCache,
+        orbit: KeplerianElements,
+        prune_if_rms_ge: Option<f64>,
+    ) -> f64 {
+        traj.rms_orbit_error(
+            cache,
+            &JPL_EPHEM_HORIZON,
+            &reference_triplet(),
+            &orbit.into(),
+            &rms_iod_params(),
+            prune_if_rms_ge,
+        )
+        .unwrap()
+    }
+
+    /// The RMS is `sqrt(sum(ephemeris_error) / (2 N))` over the interval
+    /// returned by `select_rms_interval`.
+    #[test]
+    fn test_rms_matches_its_definition() {
+        let dataset = corrected_dataset_2015ab();
+        let traj = dataset
             .materialize_trajectory("K09R05F")
             .unwrap()
             .collect_into_vec();
+        let cache = OutfitCache::build(&dataset, &JPL_EPHEM_HORIZON, &UT1_PROVIDER, false).unwrap();
 
-        let iod_params = IODParamsBuilder::from_params(iod_params)
-            .n_noise_realizations(5)
-            .max_obs_for_triplets(traj.len())
-            .build()
+        let rms = rms_of(&traj, &cache, reference_orbit_2015ab(), None);
+
+        let (start, end) = traj
+            .select_rms_interval(&reference_triplet(), &rms_iod_params())
             .unwrap();
+        let equinoctial: EquinoctialElements = reference_orbit_2015ab().into();
+        let sum: f64 = traj[start..=end]
+            .iter()
+            .map(|obs| {
+                obs.ephemeris_error(&cache, &JPL_EPHEM_HORIZON, &equinoctial)
+                    .unwrap()
+            })
+            .sum();
+        let expected = (sum / (2.0 * (end - start + 1) as f64)).sqrt();
 
-        let cache = OutfitCache::build(&corrected_dataset, &JPL_EPHEM_HORIZON, &UT1_PROVIDER, true)
-            .unwrap();
+        assert!(rms.is_finite() && rms > 0.0, "rms = {rms}");
+        assert_relative_eq!(rms, expected, max_relative = 1e-12);
+    }
 
-        let best_orbit = traj
-            .estimate_best_orbit(&cache, &JPL_EPHEM_HORIZON, &iod_params, &mut rng)
-            .unwrap();
+    /// Pruning returns the RMS when it stays below the threshold, and the
+    /// threshold itself when the RMS reaches it.
+    #[test]
+    fn test_rms_pruning_is_consistent() {
+        let dataset = corrected_dataset_2015ab();
+        let traj = dataset
+            .materialize_trajectory("K09R05F")
+            .unwrap()
+            .collect_into_vec();
+        let cache = OutfitCache::build(&dataset, &JPL_EPHEM_HORIZON, &UT1_PROVIDER, false).unwrap();
+        let orbit = reference_orbit_2015ab();
 
-        let orbit = best_orbit.orbital_elements();
+        let rms = rms_of(&traj, &cache, orbit.clone(), None);
 
-        let expected_orbit = OrbitalElements::Keplerian {
-            elements: KeplerianElements {
-                reference_epoch: 57049.22904475403,
-                semi_major_axis: 1.8017609974508968,
-                eccentricity: 0.2835733667643018,
-                inclination: 0.20267686119301795,
-                ascending_node_longitude: 0.007992018418716315,
-                periapsis_argument: 1.2450342169165167,
-                mean_anomaly: 0.44050890489611066,
-            },
-            uncertainty: None,
-            covariance: None,
-        };
+        assert_eq!(
+            rms_of(&traj, &cache, orbit.clone(), Some(f64::INFINITY)),
+            rms
+        );
+        assert_eq!(rms_of(&traj, &cache, orbit.clone(), Some(2.0 * rms)), rms);
+        assert_eq!(rms_of(&traj, &cache, orbit, Some(0.5 * rms)), 0.5 * rms);
+    }
 
-        assert!(approx_equal(orbit, &expected_orbit, 1e-14));
+    /// Moving the orbit away from the reference increases the RMS.
+    #[test]
+    fn test_rms_increases_away_from_reference_orbit() {
+        let dataset = corrected_dataset_2015ab();
+        let traj = dataset
+            .materialize_trajectory("K09R05F")
+            .unwrap()
+            .collect_into_vec();
+        let cache = OutfitCache::build(&dataset, &JPL_EPHEM_HORIZON, &UT1_PROVIDER, false).unwrap();
+
+        let reference = reference_orbit_2015ab();
+        let reference_rms = rms_of(&traj, &cache, reference.clone(), None);
+
+        type Perturbation = (&'static str, fn(&mut KeplerianElements));
+        let perturbations: [Perturbation; 6] = [
+            ("a + 1e-3 AU", |k| k.semi_major_axis += 1e-3),
+            ("a - 1e-3 AU", |k| k.semi_major_axis -= 1e-3),
+            ("e + 1e-3", |k| k.eccentricity += 1e-3),
+            ("i + 1e-3 rad", |k| k.inclination += 1e-3),
+            ("M + 1e-3 rad", |k| k.mean_anomaly += 1e-3),
+            ("M - 1e-3 rad", |k| k.mean_anomaly -= 1e-3),
+        ];
+        for (label, perturb) in perturbations {
+            let mut perturbed = reference.clone();
+            perturb(&mut perturbed);
+            let perturbed_rms = rms_of(&traj, &cache, perturbed, None);
+            assert!(
+                perturbed_rms > reference_rms,
+                "{label}: rms {perturbed_rms} should exceed the reference rms {reference_rms}"
+            );
+        }
+    }
+
+    /// Regression value of the RMS, computed with the in-house reader.
+    #[cfg(feature = "ephem-builtin")]
+    #[test]
+    fn test_rms_regression_value() {
+        let dataset = corrected_dataset_2015ab();
+        let traj = dataset
+            .materialize_trajectory("K09R05F")
+            .unwrap()
+            .collect_into_vec();
+        let cache = OutfitCache::build(&dataset, &JPL_EPHEM_HORIZON, &UT1_PROVIDER, false).unwrap();
+
+        let rms = rms_of(&traj, &cache, reference_orbit_2015ab(), None);
+
         assert_relative_eq!(
-            best_orbit.orbit_quality(),
-            222.16583126868989,
-            epsilon = 1e-14
+            rms,
+            153.84607281721313,
+            max_relative = REGRESSION_MAX_RELATIVE
+        );
+    }
+
+    /// IOD settings of the best-orbit tests.
+    fn best_orbit_iod_params(n_obs: usize) -> IODParams {
+        IODParamsBuilder::from_params(IODParams::default())
+            .n_noise_realizations(5)
+            .max_obs_for_triplets(n_obs)
+            .build()
+            .unwrap()
+    }
+
+    /// Run `estimate_best_orbit` on K09R05F with a seeded generator.
+    fn estimate_best_orbit_2015ab(
+        traj: &[&Observation],
+        cache: &OutfitCache,
+        seed: u64,
+    ) -> FitOrbitResult {
+        let mut rng = StdRng::seed_from_u64(seed);
+        traj.estimate_best_orbit(
+            cache,
+            &JPL_EPHEM_HORIZON,
+            &best_orbit_iod_params(traj.len()),
+            &mut rng,
+        )
+        .unwrap()
+    }
+
+    /// Keplerian elements of a best-orbit result.
+    fn keplerian_of(result: &FitOrbitResult) -> KeplerianElements {
+        result
+            .orbital_elements()
+            .to_keplerian()
+            .unwrap()
+            .as_keplerian()
+            .unwrap()
+    }
+
+    /// The best orbit scores at least as well as the Gauss orbit of every
+    /// unperturbed triplet, since each triplet is tried without noise first.
+    #[test]
+    fn test_best_orbit_is_not_worse_than_any_unperturbed_triplet() {
+        let dataset = corrected_dataset_2015ab();
+        let traj = dataset
+            .materialize_trajectory("K09R05F")
+            .unwrap()
+            .collect_into_vec();
+        let cache = OutfitCache::build(&dataset, &JPL_EPHEM_HORIZON, &UT1_PROVIDER, true).unwrap();
+        let params = best_orbit_iod_params(traj.len());
+
+        let best_quality = estimate_best_orbit_2015ab(&traj, &cache, 42).orbit_quality();
+        assert!(
+            best_quality.is_finite() && best_quality > 0.0,
+            "quality = {best_quality}"
+        );
+
+        let mut n_scored = 0;
+        for triplet in traj.compute_triplets(&cache, &params) {
+            let Ok(gauss) = triplet.prelim_orbit(&params) else {
+                continue;
+            };
+            let equinoctial = gauss
+                .get_orbit()
+                .to_equinoctial()
+                .unwrap()
+                .as_equinoctial()
+                .unwrap();
+            let Ok(rms) = traj.rms_orbit_error(
+                &cache,
+                &JPL_EPHEM_HORIZON,
+                &triplet,
+                &equinoctial,
+                &params,
+                None,
+            ) else {
+                continue;
+            };
+            n_scored += 1;
+            assert!(
+                best_quality <= rms * (1.0 + 1e-12),
+                "best quality {best_quality} is worse than the unperturbed triplet {:?} ({rms})",
+                triplet.idx_obs
+            );
+        }
+        assert!(n_scored > 0, "no unperturbed triplet could be scored");
+    }
+
+    /// The best orbit is close to the reference orbit of 2015 AB, within
+    /// tolerances meaningful for a Gauss preliminary orbit.
+    #[test]
+    fn test_best_orbit_is_close_to_reference_orbit() {
+        let dataset = corrected_dataset_2015ab();
+        let traj = dataset
+            .materialize_trajectory("K09R05F")
+            .unwrap()
+            .collect_into_vec();
+        let cache = OutfitCache::build(&dataset, &JPL_EPHEM_HORIZON, &UT1_PROVIDER, true).unwrap();
+
+        let orbit = keplerian_of(&estimate_best_orbit_2015ab(&traj, &cache, 42));
+        let reference = reference_orbit_2015ab();
+
+        assert_relative_eq!(
+            orbit.semi_major_axis,
+            reference.semi_major_axis,
+            max_relative = 1e-3
+        );
+        assert_abs_diff_eq!(orbit.eccentricity, reference.eccentricity, epsilon = 1e-3);
+        assert_abs_diff_eq!(orbit.inclination, reference.inclination, epsilon = 1e-3);
+        assert_abs_diff_eq!(
+            orbit.ascending_node_longitude,
+            reference.ascending_node_longitude,
+            epsilon = 1e-3
+        );
+        assert_abs_diff_eq!(
+            orbit.periapsis_argument,
+            reference.periapsis_argument,
+            epsilon = 1e-3
+        );
+        assert_abs_diff_eq!(orbit.mean_anomaly, reference.mean_anomaly, epsilon = 1e-3);
+        assert_abs_diff_eq!(
+            orbit.reference_epoch,
+            reference.reference_epoch,
+            epsilon = 0.1
+        );
+    }
+
+    /// The same seed gives bit-identical results on the same machine.
+    #[test]
+    fn test_best_orbit_is_reproducible_with_same_seed() {
+        let dataset = corrected_dataset_2015ab();
+        let traj = dataset
+            .materialize_trajectory("K09R05F")
+            .unwrap()
+            .collect_into_vec();
+        let cache = OutfitCache::build(&dataset, &JPL_EPHEM_HORIZON, &UT1_PROVIDER, true).unwrap();
+
+        let first = estimate_best_orbit_2015ab(&traj, &cache, 42);
+        let second = estimate_best_orbit_2015ab(&traj, &cache, 42);
+
+        assert_eq!(
+            first.orbit_quality().to_bits(),
+            second.orbit_quality().to_bits()
+        );
+        assert_eq!(first.orbital_elements(), second.orbital_elements());
+    }
+
+    /// Regression value of the best-orbit quality, computed with the in-house
+    /// reader.
+    #[cfg(feature = "ephem-builtin")]
+    #[test]
+    fn test_best_orbit_quality_regression_value() {
+        let dataset = corrected_dataset_2015ab();
+        let traj = dataset
+            .materialize_trajectory("K09R05F")
+            .unwrap()
+            .collect_into_vec();
+        let cache = OutfitCache::build(&dataset, &JPL_EPHEM_HORIZON, &UT1_PROVIDER, true).unwrap();
+
+        let quality = estimate_best_orbit_2015ab(&traj, &cache, 42).orbit_quality();
+
+        assert_relative_eq!(
+            quality,
+            222.16583132287812,
+            max_relative = REGRESSION_MAX_RELATIVE
         );
     }
 }

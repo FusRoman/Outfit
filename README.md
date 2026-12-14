@@ -526,3 +526,9 @@ This project is licensed under the **CeCILL-C** Free Software License Agreement.
 
 - The **OrbFit** project and its authors for foundational algorithms and references.
 - The maintainers of **JPL** ephemerides and the broader open-source ecosystem (linear algebra, I/O, benchmarking crates) that Outfit builds upon.
+
+## AI Disclosure
+
+D3 — [daliascale.org](https://daliascale.org)
+
+D3: Human and AI act as creative partners. AI shapes ideas or output in meaningful ways, but humans retain authorial control.

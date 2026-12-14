@@ -3,19 +3,20 @@
 //!
 //! This module provides a safeguarded Newton–Raphson solver as the primary
 //! solver for the universal Kepler equation. For a more robust but slower
-//! alternative, see [`brent_dekker`](crate::kepler::brent_dekker).
+//! alternative, see [`brent_dekker_solver`](crate::kepler::brent_dekker_solver).
 //!
 //! # Algorithm overview
 //!
 //! 1. **Initial guess** ([`prelim_kepuni`](crate::kepler::UniversalKeplerParams::prelim_kepuni)) — heuristic estimate of  $ \psi_0 $ ,
 //!    or a caller-supplied warm start.
 //! 2. **Newton–Raphson iteration** — repeated application of
-//!     $ \psi_{n+1} = \psi_n - \frac{f(\psi_n)}{f'(\psi_n)} $
-//!    where
-//!     $ f(\psi) = r_0 \cdot s_1(\psi,\alpha) + \sigma_0 \cdot s_2(\psi,\alpha)
-//!               + \mu \cdot s_3(\psi,\alpha) - \Delta t $
-//!     $ f'(\psi) = r_0 \cdot s_0(\psi,\alpha) + \sigma_0 \cdot s_1(\psi,\alpha)
-//!               + \mu \cdot s_2(\psi,\alpha) $
+//!    $\psi_{n+1} = \psi_n - K(\psi_n) / K'(\psi_n)$, where
+//!
+//!    $$K(\psi) = r_0 s_1(\psi, \alpha) + \sigma_0 s_2(\psi, \alpha)
+//!      + s_3(\psi, \alpha) - \sqrt{\mu}\, \Delta t,$$
+//!
+//!    $$K'(\psi) = r_0 s_0(\psi, \alpha) + \sigma_0 s_1(\psi, \alpha)
+//!      + s_2(\psi, \alpha).$$
 //! 3. **Safeguards** — derivative guard, step limiter, sign-change damping.
 //!
 //! # Supported regimes
@@ -25,6 +26,7 @@
 
 use crate::kepler::UniversalKeplerSolution;
 
+use super::kepler_equation::KeplerResidual;
 use super::params::UniversalKeplerParams;
 use super::stumpff::s_funct;
 
@@ -51,10 +53,10 @@ const MAX_RELATIVE_STEP_FACTOR: f64 = 2.0;
 ///
 /// # Goal
 ///
-/// Find the universal anomaly  $ \psi^* $  such that the residual
+/// Find the universal anomaly $\psi^*$ (AU$^{1/2}$) such that the residual
 ///
-///  $ f(\psi) = r_0 \cdot s_1(\psi, \alpha) + \sigma_0 \cdot s_2(\psi, \alpha)
-///            + \mu \cdot s_3(\psi, \alpha) - \Delta t = 0 $
+/// $$K(\psi) = r_0 s_1(\psi, \alpha) + \sigma_0 s_2(\psi, \alpha)
+///   + s_3(\psi, \alpha) - \sqrt{\mu}\, \Delta t$$
 ///
 /// vanishes. The universal anomaly  $ \psi $  parametrises the along-track
 /// progress of a body regardless of orbit type, unifying the classical
@@ -68,7 +70,8 @@ const MAX_RELATIVE_STEP_FACTOR: f64 = 2.0;
 /// propagation across conic regimes by combining geometry ( $ r_0 $ ,  $ \sigma_0 $ )
 /// with dynamics ( $ \mu $ ,  $ \alpha $ ) and the time of flight  $ \Delta t $ .
 ///
-/// The energy parameter  $ \alpha = -\mu / (2a) $  encodes the orbit type:
+/// The energy parameter $\alpha = (v_0^2 - 2\mu/r_0)/\mu = -1/a$ encodes the
+/// orbit type:
 ///
 /// | Regime | Condition | Shape |
 /// |---|---|---|
@@ -81,9 +84,10 @@ const MAX_RELATIVE_STEP_FACTOR: f64 = 2.0;
 /// The solver pipeline proceeds in four steps:
 ///
 /// 1. **Tolerance setup** — two tolerances are derived:
-///    - Step tolerance:  $ \varepsilon_\psi $  (default  $ 100\varepsilon $ ), controls
-///      convergence on  $ |\Delta\psi| $ .
-///    - Residual tolerance:  $ \varepsilon_f = 10\varepsilon \cdot (1 + |\Delta t|) $ ,
+///    - Step tolerance: $\varepsilon_\psi$, the `convergency` field of
+///      [`SolverParams`](crate::kepler::SolverParams) (default $100\varepsilon$),
+///      controls convergence on $|\Delta\psi|$.
+///    - Residual tolerance: $\varepsilon_K = 10\varepsilon \cdot (1 + |\sqrt{\mu}\,\Delta t|)$,
 ///      scale-aware to remain meaningful for both small and large flight times.
 /// 2. **Orbit-type guard** — parabolic orbits ( $ \alpha = 0 $ ) are rejected
 ///    immediately.
@@ -92,7 +96,7 @@ const MAX_RELATIVE_STEP_FACTOR: f64 = 2.0;
 ///    has the sign of  $ \Delta t $ , otherwise falls back to
 ///    [`prelim_kepuni`](crate::kepler::UniversalKeplerParams::prelim_kepuni).
 /// 4. **Newton–Raphson loop** with three safeguards applied at each step:
-///    - **Derivative guard** — if  $ |f'(\psi)| $  is too small or non-finite,
+///    - **Derivative guard** — if $|K'(\psi)|$ is too small or non-finite,
 ///       $ \psi $  is halved to escape a flat region.
 ///    - **Step limiter** —  $ |\Delta\psi| $  is capped at
 ///       $ k \cdot (1 + |\psi|) $  with  $ k = 2 $ , preventing overshooting on
@@ -103,11 +107,15 @@ const MAX_RELATIVE_STEP_FACTOR: f64 = 2.0;
 ///
 /// # Convergence criteria
 ///
-/// The iteration terminates as soon as **any** of the following holds:
+/// The iteration terminates as soon as either of the following holds:
 ///
-/// - **Residual**:  $ |f(\psi)| \leq \varepsilon_f $
-/// - **Absolute step**:  $ |\Delta\psi| \leq \varepsilon_\psi $
-/// - **Relative step**:  $ |\Delta\psi| \leq \varepsilon_\psi \cdot (1 + |\psi|) $
+/// - **Residual**: $|K(\psi)| \leq \varepsilon_K$;
+/// - **Step**: $|\Delta\psi| \leq \varepsilon_\psi \cdot (1 + |\psi|)$, an
+///   absolute tolerance for $|\psi| \ll 1$ and a relative one for
+///   $|\psi| \gg 1$.
+///
+/// In both cases the returned Stumpff values are those of the returned
+/// $\psi$.
 ///
 /// # Comparison with Brent–Dekker
 ///
@@ -123,18 +131,17 @@ const MAX_RELATIVE_STEP_FACTOR: f64 = 2.0;
 ///
 /// # Arguments
 ///
-/// * `params` – Packed orbital parameters for the universal-variable
-///   formulation:
-///   - `r0` — initial radius  $ r_0 $ ,
-///   - `sig0` — radial velocity proxy  $ \sigma_0 = \mathbf{r}_0 \cdot \dot{\mathbf{r}}_0 / \sqrt{\mu} $ ,
-///   - `mu` — gravitational parameter  $ \mu $ ,
-///   - `alpha` — energy parameter  $ \alpha $ ,
-///   - `dt` — time of flight  $ \Delta t $ .
-/// * `convergency` – Optional absolute tolerance on  $ |\Delta\psi| $
-///   (default:  $ 100\varepsilon \approx 2.2 \times 10^{-14} $ ).
-/// * `psi_guess` – Optional warm-start value for  $ \psi_0 $ . If `None`, not
-///   finite, or of the opposite sign to  $ \Delta t $ ,
-///   [`prelim_kepuni`](crate::kepler::UniversalKeplerParams::prelim_kepuni) is used to construct the initial guess.
+/// * `params` – Packed parameters of the universal-variable formulation:
+///   - `r0` — initial distance $r_0$ (AU),
+///   - `sig0` — radial velocity proxy $\sigma_0 = \mathbf{r}_0 \cdot \mathbf{v}_0 / \sqrt{\mu}$ (AU$^{1/2}$),
+///   - `mu` — gravitational parameter $\mu$ (AU$^3$/day$^2$),
+///   - `alpha` — energy parameter $\alpha$ (1/AU),
+///   - `dt` — time of flight $\Delta t$ (days),
+///   - `solver_type.params.convergency` — step tolerance $\varepsilon_\psi$,
+///   - `solver_type.params.psi_guess` — optional warm start for $\psi_0$. If
+///     `None`, not finite, or of the opposite sign to $\Delta t$,
+///     [`prelim_kepuni`](crate::kepler::UniversalKeplerParams::prelim_kepuni)
+///     provides the initial guess.
 ///
 /// # Return
 ///
@@ -149,7 +156,7 @@ const MAX_RELATIVE_STEP_FACTOR: f64 = 2.0;
 ///
 /// # See also
 ///
-/// * [`solve_kepuni`] – Thin wrapper without warm-start argument.
+/// * [`solve_kepuni`] – Alias of this function.
 /// * [`s_funct`](crate::kepler::s_funct) – Stumpff auxiliary functions.
 /// * [`prelim_kepuni`](crate::kepler::UniversalKeplerParams::prelim_kepuni) – Heuristic initial guess.
 pub fn solve_kepuni_with_guess(params: &UniversalKeplerParams) -> Option<UniversalKeplerSolution> {
@@ -160,23 +167,15 @@ pub fn solve_kepuni_with_guess(params: &UniversalKeplerParams) -> Option<Univers
     run_newton(psi_initial, params, residual_tolerance)
 }
 
-/// Solve the universal Kepler equation without a warm-start guess.
+/// Solve the universal Kepler equation with a safeguarded Newton–Raphson
+/// iteration.
 ///
-/// This is a thin wrapper around [`solve_kepuni_with_guess`] that omits the
-/// optional warm-start argument. It exists for call sites that only have the
-/// orbital parameters and a convergence tolerance available.
-///
-/// # Behavior
-///
-/// Delegates directly to [`solve_kepuni_with_guess`] with `psi_guess = None`.
-/// The initial guess is then provided by [`prelim_kepuni`](crate::kepler::UniversalKeplerParams::prelim_kepuni).
+/// Same as [`solve_kepuni_with_guess`]: the warm start, if any, is read
+/// from `params.solver_type.params.psi_guess`.
 ///
 /// # Arguments
 ///
-/// * `params` – Packed orbital parameters for the universal-variable
-///   formulation.
-/// * `convergency` – Optional absolute tolerance on  $ |\Delta\psi| $
-///   (default:  $ 100\varepsilon $ ).
+/// * `params` – Packed parameters of the universal-variable formulation.
 ///
 /// # Return
 ///
@@ -185,7 +184,7 @@ pub fn solve_kepuni_with_guess(params: &UniversalKeplerParams) -> Option<Univers
 ///
 /// # See also
 ///
-/// * [`solve_kepuni_with_guess`] – Extended variant with warm-start support.
+/// * [`solve_kepuni_with_guess`] – Full description of the algorithm.
 pub fn solve_kepuni(params: &UniversalKeplerParams) -> Option<UniversalKeplerSolution> {
     solve_kepuni_with_guess(params)
 }
@@ -196,7 +195,7 @@ pub fn solve_kepuni(params: &UniversalKeplerParams) -> Option<UniversalKeplerSol
 
 /// Compute the scale-aware residual tolerance.
 ///
-///  $ \varepsilon_f = 10\varepsilon \cdot (1 + |\sqrt{\mu}\Delta t|) $
+/// $\varepsilon_K = 10\varepsilon \cdot (1 + |\sqrt{\mu}\,\Delta t|)$
 ///
 /// Mixing an absolute floor  $ 10\varepsilon $  with a relative component
 ///  $ 10\varepsilon \cdot |\sqrt{\mu}\Delta t| $  keeps the criterion
@@ -206,30 +205,6 @@ pub fn solve_kepuni(params: &UniversalKeplerParams) -> Option<UniversalKeplerSol
 #[inline]
 fn compute_residual_tolerance(sqrt_mu_dt: f64) -> f64 {
     10.0 * f64::EPSILON * (1.0 + sqrt_mu_dt.abs())
-}
-
-/// Evaluate the universal Kepler residual  $ f(\psi) $  and its derivative
-///  $ f'(\psi) $  at the given universal anomaly.
-///
-///  $ f(\psi) = r_0 \cdot s_1 + \sigma_0 \cdot s_2 + s_3 - \sqrt{\mu} \cdot \Delta t $
-///  $ f'(\psi) = r_0 \cdot s_0 + \sigma_0 \cdot s_1 + s_2 $
-///
-/// The derivative chain of the Stumpff functions gives
-///  $ \mathrm{d}s_k / \mathrm{d}\psi = s_{k-1} $ . `alpha` here is the
-/// reciprocal semi-major-axis convention ( $ \alpha = -1/a $ ), so no extra
-/// `mu` factor is needed on the `s2`/`s3` terms — see
-/// [`UniversalKeplerParams`](crate::kepler::UniversalKeplerParams).
-#[inline]
-fn kepler_residual_and_derivative(
-    psi: f64,
-    params: &UniversalKeplerParams,
-) -> (f64, f64, (f64, f64, f64, f64)) {
-    let stumpff @ (s0, s1, s2, s3) = s_funct(psi, params.alpha);
-
-    let residual = params.r0 * s1 + params.sig0 * s2 + s3 - params.mu.sqrt() * params.dt;
-    let derivative = params.r0 * s0 + params.sig0 * s1 + s2;
-
-    (residual, derivative, stumpff)
 }
 
 /// Run the core Newton–Raphson iteration loop.
@@ -251,7 +226,11 @@ fn run_newton(
             return None;
         }
 
-        let (residual, derivative, stumpff) = kepler_residual_and_derivative(psi, params);
+        let KeplerResidual {
+            value: residual,
+            psi_derivative: derivative,
+            stumpff,
+        } = params.kepler_residual(psi);
 
         if residual.abs() <= residual_tolerance {
             return Some(UniversalKeplerSolution::from_raw(psi, stumpff));
@@ -270,7 +249,6 @@ fn run_newton(
         check_step_convergence(
             psi,
             newton_step,
-            stumpff,
             params.solver_type.params.convergency,
             params.alpha,
         )
@@ -288,7 +266,7 @@ fn is_derivative_degenerate(derivative: f64) -> bool {
     !derivative.is_finite() || derivative.abs() < 10.0 * f64::EPSILON
 }
 
-/// Compute the Newton step  $ \Delta\psi = -f(\psi) / f'(\psi) $ , capped to
+/// Compute the Newton step $\Delta\psi = -K(\psi) / K'(\psi)$, capped to
 /// prevent overshooting.
 ///
 /// The step magnitude is limited to
@@ -322,39 +300,24 @@ fn apply_sign_change_damping(psi: f64, step: f64, dt: f64) -> f64 {
 
 /// Check convergence on the step size after updating $\psi$.
 ///
-/// Two criteria are tested in order:
+/// The iteration has converged when the last step satisfies
+/// $|\Delta\psi| \leq \varepsilon_\psi \cdot (1 + |\psi|)$: an absolute
+/// tolerance for $|\psi| \ll 1$, a relative one for $|\psi| \gg 1$.
 ///
-/// - **Absolute**: $|\Delta\psi| \leq \varepsilon_\psi$
-///   — reuses the Stumpff values already computed at the previous $\psi$
-///   to avoid one extra call.
-/// - **Relative**: $|\Delta\psi| \leq \varepsilon_\psi \cdot (1 + |\psi|)$
-///   — recomputes Stumpff functions at the updated $\psi$ to ensure strict
-///   consistency of the returned solution.
+/// The Stumpff values are evaluated at the updated $\psi$, so that the
+/// returned solution is consistent: its Stumpff values are exactly those of
+/// its universal anomaly.
 ///
-/// Returns `Some(UniversalKeplerSolution)` if either criterion is met,
-/// `None` otherwise.
+/// Returns `Some(UniversalKeplerSolution)` on convergence, `None` otherwise.
 #[inline]
 fn check_step_convergence(
     psi: f64,
     step: f64,
-    stumpff_prev: (f64, f64, f64, f64),
     step_tolerance: f64,
     alpha: f64,
 ) -> Option<UniversalKeplerSolution> {
-    let step_abs = step.abs();
-
-    // Absolute criterion: reuse already-computed Stumpff values.
-    if step_abs <= step_tolerance {
-        return Some(UniversalKeplerSolution::from_raw(psi, stumpff_prev));
-    }
-
-    // Relative criterion: recompute Stumpff at the updated psi for consistency.
-    if step_abs <= step_tolerance * (1.0 + psi.abs()) {
-        let stumpff_final = s_funct(psi, alpha);
-        return Some(UniversalKeplerSolution::from_raw(psi, stumpff_final));
-    }
-
-    None
+    (step.abs() <= step_tolerance * (1.0 + psi.abs()))
+        .then(|| UniversalKeplerSolution::from_raw(psi, s_funct(psi, alpha)))
 }
 
 #[cfg(test)]
@@ -379,5 +342,110 @@ mod tests_sign_change_damping {
     fn keeps_step_without_sign_change() {
         assert_eq!(apply_sign_change_damping(1.0, 0.5, 10.0), 1.5);
         assert_eq!(apply_sign_change_damping(1.0, -0.5, -10.0), 0.5);
+    }
+}
+
+#[cfg(test)]
+mod tests_solution_consistency {
+    //! The solver must return a consistent solution: the Stumpff values it
+    //! returns are exactly those of the universal anomaly it returns.
+
+    use proptest::prelude::*;
+
+    use super::solve_kepuni_with_guess;
+    use crate::constants::GAUSS_GRAV_SQUARED;
+    use crate::kepler::initial_state::InitialStateScalars;
+    use crate::kepler::params::UniversalKeplerParams;
+    use crate::kepler::stumpff::s_funct;
+    use crate::kepler::test_fixtures::{reference_solver_type_with_guess, ConicElements};
+    use crate::kepler::UniversalKeplerSolution;
+
+    /// Kepler parameters for a propagation of `elements` over `dt` days.
+    fn kepler_params(
+        elements: ConicElements,
+        dt: f64,
+        psi_guess: Option<f64>,
+    ) -> UniversalKeplerParams {
+        let (position, velocity) = elements.to_state();
+        let mu = GAUSS_GRAV_SQUARED;
+        let scalars = InitialStateScalars::from_state(&position, &velocity, mu);
+        let eccentricity = scalars.eccentricity(&position, &velocity, mu);
+        scalars.kepler_params(
+            dt,
+            eccentricity,
+            mu,
+            reference_solver_type_with_guess(psi_guess),
+        )
+    }
+
+    /// Assert that the Stumpff values of `solution` are, bit for bit, those
+    /// of its universal anomaly.
+    fn assert_consistent(solution: &UniversalKeplerSolution, alpha: f64) {
+        let (s0, s1, s2, s3) = s_funct(solution.universal_anomaly, alpha);
+        let returned = solution.as_raw_stumpff();
+        assert_eq!(
+            (s0.to_bits(), s1.to_bits(), s2.to_bits(), s3.to_bits()),
+            (
+                returned.0.to_bits(),
+                returned.1.to_bits(),
+                returned.2.to_bits(),
+                returned.3.to_bits()
+            ),
+            "Stumpff values {returned:?} do not match s(psi = {}) = {:?}",
+            solution.universal_anomaly,
+            (s0, s1, s2, s3)
+        );
+    }
+
+    /// Warm-starting from a point next to the root makes the solver stop on
+    /// the step criterion: the returned solution must still be consistent.
+    #[test]
+    fn warm_start_next_to_the_root_gives_a_consistent_solution() {
+        for (elements, dt) in [
+            (ConicElements::elliptic(1.3, 0.2, 0.4), 30.0),
+            (ConicElements::elliptic(2.7, 0.6, 2.0), -120.0),
+            (ConicElements::from_periapsis(0.8, 1.5, 0.3), 50.0),
+        ] {
+            let cold = solve_kepuni_with_guess(&kepler_params(elements, dt, None)).unwrap();
+            let guess = cold.universal_anomaly * (1.0 + 1e-9);
+            let params = kepler_params(elements, dt, Some(guess));
+            let warm = solve_kepuni_with_guess(&params).unwrap();
+            assert_consistent(&warm, params.alpha);
+        }
+    }
+
+    fn arb_elements() -> impl Strategy<Value = ConicElements> {
+        (0.3..5.0f64, 0.0..3.0f64, -1.5..1.5f64).prop_filter_map(
+            "keep the true anomaly inside the asymptotes",
+            |(periapsis_distance, eccentricity, true_anomaly)| {
+                let in_range =
+                    eccentricity < 1.0 || (1.0 + eccentricity * true_anomaly.cos()) > 0.1;
+                let away_from_parabolic = (eccentricity - 1.0).abs() > 1e-3;
+                (in_range && away_from_parabolic).then(|| {
+                    ConicElements::from_periapsis(periapsis_distance, eccentricity, true_anomaly)
+                })
+            },
+        )
+    }
+
+    proptest! {
+        /// Every solution, cold or warm-started, is consistent.
+        #[test]
+        fn returned_stumpff_values_match_the_returned_anomaly(
+            elements in arb_elements(),
+            dt in prop_oneof![-400.0..-0.01f64, 0.01..400.0f64],
+            relative_offset in -1e-6..1e-6f64,
+        ) {
+            let cold_params = kepler_params(elements, dt, None);
+            if let Some(cold) = solve_kepuni_with_guess(&cold_params) {
+                assert_consistent(&cold, cold_params.alpha);
+
+                let guess = cold.universal_anomaly * (1.0 + relative_offset);
+                let warm_params = kepler_params(elements, dt, Some(guess));
+                if let Some(warm) = solve_kepuni_with_guess(&warm_params) {
+                    assert_consistent(&warm, warm_params.alpha);
+                }
+            }
+        }
     }
 }
