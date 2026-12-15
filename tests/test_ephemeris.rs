@@ -70,10 +70,7 @@ fn build_fixtures() -> (
         .build()
         .unwrap();
 
-    let diff_cor_config = DifferentialCorrectionConfig {
-        rms_divergence_ratio: 10.0,
-        ..DifferentialCorrectionConfig::default()
-    };
+    let diff_cor_config = DifferentialCorrectionConfig::default();
 
     (jpl, ut1, dataset, gauss, diff_cor_config)
 }

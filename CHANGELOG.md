@@ -64,7 +64,33 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
   - The warm-start argument of `velocity_correction_with_guess` is renamed
     `psi_guess` (it was `chi_guess`); positional calls are unaffected.
 
+- **A failed differential correction is reported as an error**
+  - `differential_correction` used to return the starting IOD orbit, as
+    `Ok(FitOrbitResult::IODGauss(…))`, when the correction failed
+    (divergence, bizarre orbit, singular normal matrix…): a failure looked
+    like a success, with the IOD orbit and no covariance. It now returns the
+    error of `run_differential_correction`.
+  - `FitLSQ::fit_lsq` therefore stores `Err(…)` for such a trajectory
+    instead of its IOD orbit; a successful entry is always a
+    `FitOrbitResult::DifferentialCorrection`.
+  - Migration: a caller that wants the IOD orbit as a fallback keeps it
+    (`FitIOD`, `PreparedDataset::fit`) and uses it when the correction
+    returns `Err`.
+- **`DifferentialCorrectionOutput` has a new `status` field** (see *Added*);
+  a struct literal of this type must set it.
+
 ### Added
+
+- **Run status of the differential correction**
+  - New `DifferentialCorrectionStatus`, in
+    `DifferentialCorrectionOutput::status`: `Converged`, `Stagnated`
+    (the RMS stopped improving before the correction became negligible),
+    `IterationLimit` (`max_newton_iterations` spent) or `SelectionNotStable`
+    (outlier selection still changing after `max_outlier_rejection_passes`).
+    `run_differential_correction` returns an orbit in all four cases; only
+    `Converged` guarantees a converged least-squares solution.
+  - `DifferentialCorrectionStatus::is_converged`; the type is re-exported at
+    the crate root.
 
 - **Layered IOD API**
   - `PreparedDataset`: prepare a dataset once (error model, batch
@@ -122,6 +148,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
   - New test `test_diff_cor_short_arc_step_control` on a 6-day arc of 33803
     (`tests/data/33803_short_arc.obs`, a subset of `33803.obs`), plus unit
     tests of the step halving.
+
+- **Test fixtures use the default differential-correction settings**
+  - `rms_divergence_ratio` was forced to 10 in the fixtures of
+    `test_diff_cor`, `test_ephemeris` and `test_iod_nbody_anise`, to let the
+    fit of 8467 through. 8467 now converges with the default ratio (1.5),
+    with or without step control, so the override is removed. All oracles
+    still hold.
 
 - **Gauss correction uses the light-time corrected intervals**
   - Each position of the Gauss correction is where the object was when the

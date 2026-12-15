@@ -10,6 +10,7 @@ pub mod single_iteration;
 
 pub use diff_cor::{
     run_differential_correction, DifferentialCorrectionConfig, DifferentialCorrectionOutput,
+    DifferentialCorrectionStatus,
 };
 pub use least_square::{
     angular_diff, rescale_covariance, solve_weighted_least_squares, DifferentialCorrectionResult,
@@ -58,6 +59,44 @@ pub fn observation_weight(obs: &Observation, rejected: bool) -> Matrix2<f64> {
     Matrix2::new(1.0 / sa2, 0.0, 0.0, 1.0 / sd2)
 }
 
+/// Differential correction of one trajectory, started from an IOD orbit.
+///
+/// Builds the starting equinoctial elements, from `initial_orbits` when
+/// given or else from an IOD run with `iod_method`, then the per-observation
+/// weights from the observation uncertainties, and runs
+/// [`run_differential_correction`].
+///
+/// # Arguments
+///
+/// - `observations` — time-sorted observations of one trajectory, with their
+///   uncertainties already set by the error model.
+/// - `cache` — observer geometry cache of the dataset the observations come
+///   from.
+/// - `jpl` — planetary ephemeris.
+/// - `iod_method` — IOD method used when `initial_orbits` is `None`.
+/// - `diff_cor_config` — tuning of the correction.
+/// - `initial_orbits` — starting orbit, which must be an IOD result; `None`
+///   runs `iod_method` first.
+/// - `rng` — random generator of the IOD (unused when `initial_orbits` is
+///   given).
+///
+/// # Returns
+///
+/// `FitOrbitResult::DifferentialCorrection((elements, normalised_rms))`, the
+/// elements carrying the covariance of the fit. The run status
+/// ([`DifferentialCorrectionStatus`]) is not kept in this result: call
+/// [`run_differential_correction`] directly when it matters.
+///
+/// # Errors
+///
+/// - Any error of the IOD when `initial_orbits` is `None`.
+/// - [`OutfitError::DifferentialCorrectionFailed`] if `initial_orbits` is
+///   itself a differential-correction result.
+/// - Every error of [`run_differential_correction`]
+///   ([`OutfitError::DifferentialCorrectionDiverged`],
+///   [`OutfitError::BizarreOrbit`], …). The starting orbit is **not**
+///   returned in place of a failed correction: a caller that wants it as a
+///   fallback keeps its own copy.
 pub fn differential_correction<M: IODMethod>(
     observations: &[Observation],
     cache: &OutfitCache,
@@ -97,22 +136,17 @@ pub fn differential_correction<M: IODMethod>(
         .collect();
 
     // ── Run the differential-correction loop ──────────────────────────────────
-    match run_differential_correction(
+    let dc_output = run_differential_correction(
         observations,
         &obs_fit_data,
         &equinoctial_elements,
         cache,
         jpl,
         diff_cor_config,
-    ) {
-        Ok(dc_output) => {
-            // ── Package the result ────────────────────────────────────────────────────
-            let normalised_rms = dc_output.normalised_rms;
-            Ok(FitOrbitResult::DifferentialCorrection((
-                dc_output.into(),
-                normalised_rms,
-            )))
-        }
-        Err(_) => Ok(initial_orbit),
-    }
+    )?;
+    let normalised_rms = dc_output.normalised_rms;
+    Ok(FitOrbitResult::DifferentialCorrection((
+        dc_output.into(),
+        normalised_rms,
+    )))
 }

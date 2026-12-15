@@ -290,9 +290,44 @@ impl Default for DifferentialCorrectionConfig {
 // Output type
 // ─────────────────────────────────────────────────────────────────────────────
 
+/// How a differential-correction run that returned an orbit ended.
+///
+/// [`run_differential_correction`] returns an orbit in all four cases; only
+/// [`DifferentialCorrectionStatus::Converged`] guarantees that the last
+/// Newton correction was negligible and the observation selection stable.
+/// The other cases give the last accepted orbit, which may still be usable
+/// (a stagnated fit often sits at its RMS floor) but is not a converged
+/// least-squares solution.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DifferentialCorrectionStatus {
+    /// The last Newton correction fell below `convergence_threshold`, and the
+    /// outlier selection, when enabled, no longer changes.
+    Converged,
+    /// The normalised RMS improved by less than `1 − rms_stagnation_ratio`
+    /// for `max_stagnation_iterations` consecutive iterations, without the
+    /// correction falling below `convergence_threshold`.
+    Stagnated,
+    /// `max_newton_iterations` were spent in the last pass without
+    /// convergence or stagnation.
+    IterationLimit,
+    /// The Newton loop converged, but the outlier selection was still
+    /// changing after `max_outlier_rejection_passes` passes: the orbit is
+    /// the fit of the previous selection.
+    SelectionNotStable,
+}
+
+impl DifferentialCorrectionStatus {
+    /// `true` only for [`DifferentialCorrectionStatus::Converged`].
+    pub fn is_converged(self) -> bool {
+        self == Self::Converged
+    }
+}
+
 /// Output of a completed differential-correction run.
 ///
-/// Returned by [`run_differential_correction`] on success.
+/// Returned by [`run_differential_correction`] on success. Check
+/// [`DifferentialCorrectionOutput::status`] before treating the orbit as a
+/// converged solution.
 #[derive(Debug, Clone)]
 pub struct DifferentialCorrectionOutput {
     /// Best-fitting equinoctial orbital elements.
@@ -317,6 +352,9 @@ pub struct DifferentialCorrectionOutput {
     /// Number of scalar measurements used in the final fit (2 per active
     /// optical observation).
     pub num_measurements: usize,
+
+    /// How the run ended: converged, or stopped by one of its limits.
+    pub status: DifferentialCorrectionStatus,
 }
 
 /// Conversion from [`DifferentialCorrectionOutput`] to the more general
@@ -537,6 +575,11 @@ pub fn run_differential_correction(
     let mut last_normalised_rms = f64::MAX;
     let mut last_num_measurements = 0_usize;
 
+    // How the run ends; every `break` of the outer loop below sets it, so it
+    // keeps this value only when the passes run out with the selection still
+    // changing.
+    let mut status = DifferentialCorrectionStatus::SelectionNotStable;
+
     // ── Outer outlier-rejection loop ─────────────────────────────────────────
     for outer_pass in 0..=config.max_outlier_rejection_passes {
         let mut prev_rms = f64::MAX;
@@ -544,7 +587,7 @@ pub fn run_differential_correction(
 
         // ── Inner Newton–Raphson loop ─────────────────────────────────────────
         let mut last_equations = vec![];
-        let mut inner_loop_converged = false;
+        let mut inner_status = DifferentialCorrectionStatus::IterationLimit;
 
         // Last Newton step taken: the point it started from (accepted), the
         // full-step target, and the fraction of the step actually applied.
@@ -634,6 +677,7 @@ pub fn run_differential_correction(
                 stagnation_count += 1;
                 if stagnation_count >= config.max_stagnation_iterations {
                     // Accept the current state and stop the inner loop.
+                    inner_status = DifferentialCorrectionStatus::Stagnated;
                     break;
                 }
             } else {
@@ -659,23 +703,26 @@ pub fn run_differential_correction(
 
             // ── Convergence check ────────────────────────────────────────────
             if iter_result.correction_norm < config.convergence_threshold {
-                inner_loop_converged = true;
+                inner_status = DifferentialCorrectionStatus::Converged;
                 break;
             }
         }
 
         // ── Skip outlier rejection if disabled or fit is already clean ───────
         if !config.enable_outlier_rejection {
+            status = inner_status;
             break;
         }
 
         // On the first outer pass, skip rejection if the RMS is already low.
         if outer_pass == 0 && last_normalised_rms < config.convergence_before_rejection_threshold {
+            status = inner_status;
             break;
         }
 
         // If the inner loop did not converge, do not attempt outlier rejection.
-        if !inner_loop_converged {
+        if !inner_status.is_converged() {
+            status = inner_status;
             break;
         }
 
@@ -690,6 +737,7 @@ pub fn run_differential_correction(
 
         // Selection is stable — we are done.
         if num_selection_changes == 0 {
+            status = DifferentialCorrectionStatus::Converged;
             break;
         }
     }
@@ -709,6 +757,7 @@ pub fn run_differential_correction(
         normalised_rms: last_normalised_rms,
         total_newton_iterations,
         num_measurements: last_num_measurements,
+        status,
     })
 }
 

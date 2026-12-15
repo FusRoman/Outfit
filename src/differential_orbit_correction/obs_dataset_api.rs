@@ -71,8 +71,13 @@ pub trait FitLSQ {
     ///
     /// # Returns
     ///
-    /// - Ok(FullOrbitResult) — The successfull fitted orbit or the initial orbit if the differential correction failed
-    /// - Err(OutfitError) — Any errors involved during the fitting process
+    /// - `Ok(FullOrbitResult)` — one entry per trajectory:
+    ///   `Ok(FitOrbitResult::DifferentialCorrection(…))` for a corrected orbit,
+    ///   or `Err(OutfitError)` when the IOD or the differential correction of
+    ///   that trajectory failed (the initial orbit is not returned in place of
+    ///   a failed correction).
+    /// - `Err(OutfitError)` — the dataset could not be prepared (see
+    ///   *Errors*).
     ///
     /// # Quality metric — normalised RMS
     ///

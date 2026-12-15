@@ -314,7 +314,6 @@ fn nbody_diff_cor_anise_matches_horizon_within_tolerance() {
         ..NBodyConfig::default()
     };
     let diff_cor_config = DifferentialCorrectionConfig {
-        rms_divergence_ratio: 10.0,
         propagator: PropagatorKind::NBody(nbody_config),
         ..DifferentialCorrectionConfig::default()
     };

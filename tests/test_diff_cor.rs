@@ -81,13 +81,9 @@ fn build_test_fixtures_with(
         .build()
         .unwrap();
 
-    // NOTE: rms_divergence_ratio is raised above the default (1.5) to allow
-    // the 2-body differential corrector to handle objects whose osculating
-    // 2-body elements differ noticeably from the N-body solution (e.g. 8467).
-    let diff_cor_config = DifferentialCorrectionConfig {
-        rms_divergence_ratio: 10.0,
-        ..DifferentialCorrectionConfig::default()
-    };
+    // Default tuning: the three arcs, 8467 included, converge without
+    // raising `rms_divergence_ratio` (it used to be forced to 10).
+    let diff_cor_config = DifferentialCorrectionConfig::default();
 
     (jpl_ephem, ut1_provider, obs_dataset, gauss, diff_cor_config)
 }
@@ -337,7 +333,7 @@ fn test_diff_cor() {
             .get(&TrajId::Int(8467))
             .expect("8467 not found in results")
             .as_ref()
-            .expect("8467 should converge with rms_divergence_ratio=10");
+            .expect("8467 should converge");
 
         let expected = OrbitalElements::Equinoctial {
             elements: EquinoctialElements {
@@ -446,8 +442,7 @@ fn test_diff_cor_nbody() {
     let (jpl_ephem, ut1_provider, obs_dataset, gauss, _) = build_test_fixtures();
 
     // Perturbers: Sun (central body) + Jupiter (dominant perturber in the
-    // main belt).  Using the same rms_divergence_ratio as the 2-body test
-    // because the N-body corrector converges smoothly to its own minimum.
+    // main belt).  Default correction settings, as in the 2-body test.
     let nbody_config = NBodyConfig {
         perturbing_bodies: vec![
             NaifIds::SSB(SolarSystemBary::Sun),
@@ -459,7 +454,6 @@ fn test_diff_cor_nbody() {
     };
 
     let diff_cor_config = DifferentialCorrectionConfig {
-        rms_divergence_ratio: 10.0,
         propagator: PropagatorKind::NBody(nbody_config),
         ..DifferentialCorrectionConfig::default()
     };
@@ -626,7 +620,6 @@ fn dump_nbody_nonregression_oracle() {
         ..NBodyConfig::default()
     };
     let diff_cor_config = DifferentialCorrectionConfig {
-        rms_divergence_ratio: 10.0,
         propagator: PropagatorKind::NBody(nbody_config),
         ..DifferentialCorrectionConfig::default()
     };
@@ -758,7 +751,6 @@ fn test_diff_cor_nbody_nonregression() {
     };
 
     let diff_cor_config = DifferentialCorrectionConfig {
-        rms_divergence_ratio: 10.0,
         propagator: PropagatorKind::NBody(nbody_config),
         ..DifferentialCorrectionConfig::default()
     };
@@ -1075,7 +1067,11 @@ fn test_diff_cor_nbody_nonregression() {
     }
 }
 
-/// Step control of the differential correction on a short arc.
+// ─────────────────────────────────────────────────────────────────────────────
+// Short arc of 33803: step control, run status and error reporting
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// A 6-day arc of 33803 ready for the differential correction.
 ///
 /// `tests/data/33803_short_arc.obs` holds 14 observations of 33803 over
 /// 6 days (2024 April 1–7, four nights), copied from `tests/data/33803.obs`.
@@ -1083,16 +1079,38 @@ fn test_diff_cor_nbody_nonregression() {
 /// the curved valley of good fits but leaves its floor: the normalised RMS
 /// jumps by far more than `rms_divergence_ratio`, and the next step comes
 /// back to the floor.
-///
-/// Checks:
-/// - without step control (`max_step_halvings = 0`, `max_uphill_steps = 0`)
-///   the correction stops on that jump with `DifferentialCorrectionDiverged`;
-/// - with the default step control it converges, to the same least-squares
-///   orbit as a correction that never stops on an RMS jump;
-/// - that orbit agrees with the one fitted on the full 5-month arc.
-#[test]
-fn test_diff_cor_short_arc_step_control() {
-    use outfit::differential_orbit_correction::{run_differential_correction, ObsFitData};
+struct ShortArc<'a> {
+    observations: Vec<photom::observation_dataset::observation::Observation>,
+    prepared: outfit::PreparedDataset<'a>,
+    jpl: &'a JPLEphem,
+    /// Gauss orbit of the arc.
+    iod: outfit::constants::FitOrbitResult,
+    /// The Gauss orbit in equinoctial elements.
+    start: EquinoctialElements,
+    /// A priori weights of the observations.
+    fit_data: Vec<outfit::differential_orbit_correction::ObsFitData>,
+}
+
+impl ShortArc<'_> {
+    /// `run_differential_correction` from the Gauss orbit.
+    fn correct(
+        &self,
+        config: &DifferentialCorrectionConfig,
+    ) -> Result<outfit::DifferentialCorrectionOutput, outfit::outfit_errors::OutfitError> {
+        outfit::differential_orbit_correction::run_differential_correction(
+            &self.observations,
+            &self.fit_data,
+            &self.start,
+            self.prepared.cache(),
+            self.jpl,
+            config,
+        )
+    }
+}
+
+/// Load the short arc of 33803, run Gauss on it and hand it to `test`.
+fn with_short_arc<R>(test: impl FnOnce(&ShortArc<'_>) -> R) -> R {
+    use outfit::differential_orbit_correction::ObsFitData;
     use outfit::{IODMethod, PreparedDataset};
 
     let jpl_ephem = common::load_ephem();
@@ -1134,76 +1152,167 @@ fn test_diff_cor_short_arc_step_control() {
         .as_equinoctial()
         .unwrap()
         .clone();
-    let fit_data: Vec<ObsFitData> = observations
+    let fit_data = observations
         .iter()
         .map(|obs| ObsFitData::new(obs.equ_coord().ra_error, obs.equ_coord().dec_error))
         .collect();
-    let correct = |config: &DifferentialCorrectionConfig| {
-        run_differential_correction(
-            &observations,
-            &fit_data,
-            &start,
-            prepared.cache(),
-            &jpl_ephem,
-            config,
-        )
-    };
 
-    // Without step control the first RMS jump ends the fit.
-    let without_control = DifferentialCorrectionConfig {
+    test(&ShortArc {
+        observations,
+        prepared,
+        jpl: &jpl_ephem,
+        iod,
+        start,
+        fit_data,
+    })
+}
+
+/// Configuration without step control: the first RMS jump ends the fit, as
+/// before `max_uphill_steps` and `max_step_halvings` existed.
+fn without_step_control() -> DifferentialCorrectionConfig {
+    DifferentialCorrectionConfig {
         max_step_halvings: 0,
         max_uphill_steps: 0,
         ..DifferentialCorrectionConfig::default()
-    };
-    assert!(
-        matches!(
-            correct(&without_control),
-            Err(outfit::outfit_errors::OutfitError::DifferentialCorrectionDiverged)
-        ),
-        "without step control the correction should stop on the RMS jump"
-    );
-
-    // With the default step control it converges.
-    let default_config = DifferentialCorrectionConfig::default();
-    let fitted = correct(&default_config).expect("the default correction should converge");
-    assert!(
-        fitted.total_newton_iterations < default_config.max_newton_iterations,
-        "stopped by the iteration cap ({} iterations)",
-        fitted.total_newton_iterations
-    );
-    assert!(
-        fitted.normalised_rms < 1.0,
-        "normalised RMS {}",
-        fitted.normalised_rms
-    );
-
-    // Same least-squares orbit as a correction that never stops on a jump.
-    let never_stops = DifferentialCorrectionConfig {
-        rms_divergence_ratio: f64::INFINITY,
-        max_step_halvings: 0,
-        max_uphill_steps: 0,
-        ..DifferentialCorrectionConfig::default()
-    };
-    let reference = correct(&never_stops).expect("the unconstrained correction converges");
-    let (got, want) = (&fitted.elements, &reference.elements);
-    for (name, g, w) in [
-        ("a", got.semi_major_axis, want.semi_major_axis),
-        ("h", got.eccentricity_sin_lon, want.eccentricity_sin_lon),
-        ("k", got.eccentricity_cos_lon, want.eccentricity_cos_lon),
-        ("p", got.tan_half_incl_sin_node, want.tan_half_incl_sin_node),
-        ("q", got.tan_half_incl_cos_node, want.tan_half_incl_cos_node),
-        ("lambda", got.mean_longitude, want.mean_longitude),
-    ] {
-        assert!((g - w).abs() < 1e-9, "{name}: {g} vs unconstrained {w}");
     }
+}
 
-    // Consistent with the full-arc orbit of 33803 (a = 2.19061 AU, see
-    // `test_diff_cor`): a 6-day arc pins `a` down to a few 1e-4.
-    let full_arc_a = 2.190_614_169_340_033_6;
-    let relative_error = (fitted.elements.semi_major_axis - full_arc_a).abs() / full_arc_a;
-    assert!(
-        relative_error < 2e-3,
-        "a = {} vs full arc {full_arc_a}",
-        fitted.elements.semi_major_axis
-    );
+/// Step control of the differential correction on the short arc of 33803.
+///
+/// Checks:
+/// - without step control the correction stops on the RMS jump with
+///   `DifferentialCorrectionDiverged`;
+/// - with the default step control it converges, to the same least-squares
+///   orbit as a correction that never stops on an RMS jump;
+/// - that orbit agrees with the one fitted on the full 5-month arc.
+#[test]
+fn test_diff_cor_short_arc_step_control() {
+    with_short_arc(|arc| {
+        assert!(
+            matches!(
+                arc.correct(&without_step_control()),
+                Err(outfit::outfit_errors::OutfitError::DifferentialCorrectionDiverged)
+            ),
+            "without step control the correction should stop on the RMS jump"
+        );
+
+        let fitted = arc
+            .correct(&DifferentialCorrectionConfig::default())
+            .expect("the default correction should converge");
+        assert!(fitted.status.is_converged(), "status {:?}", fitted.status);
+        assert!(
+            fitted.normalised_rms < 1.0,
+            "normalised RMS {}",
+            fitted.normalised_rms
+        );
+
+        // Same least-squares orbit as a correction that never stops on a jump.
+        let never_stops = DifferentialCorrectionConfig {
+            rms_divergence_ratio: f64::INFINITY,
+            ..without_step_control()
+        };
+        let reference = arc
+            .correct(&never_stops)
+            .expect("the unconstrained correction converges");
+        let (got, want) = (&fitted.elements, &reference.elements);
+        for (name, g, w) in [
+            ("a", got.semi_major_axis, want.semi_major_axis),
+            ("h", got.eccentricity_sin_lon, want.eccentricity_sin_lon),
+            ("k", got.eccentricity_cos_lon, want.eccentricity_cos_lon),
+            ("p", got.tan_half_incl_sin_node, want.tan_half_incl_sin_node),
+            ("q", got.tan_half_incl_cos_node, want.tan_half_incl_cos_node),
+            ("lambda", got.mean_longitude, want.mean_longitude),
+        ] {
+            assert!((g - w).abs() < 1e-9, "{name}: {g} vs unconstrained {w}");
+        }
+
+        // Consistent with the full-arc orbit of 33803 (a = 2.19061 AU, see
+        // `test_diff_cor`): a 6-day arc pins `a` down to a few 1e-4.
+        let full_arc_a = 2.190_614_169_340_033_6;
+        let relative_error = (fitted.elements.semi_major_axis - full_arc_a).abs() / full_arc_a;
+        assert!(
+            relative_error < 2e-3,
+            "a = {} vs full arc {full_arc_a}",
+            fitted.elements.semi_major_axis
+        );
+    });
+}
+
+/// `DifferentialCorrectionOutput::status` tells how the run ended.
+///
+/// - Default settings: `Converged`.
+/// - Convergence out of reach (`convergence_threshold = 0`): the fit sits at
+///   its RMS floor, so the stagnation test ends it (`Stagnated`), or, with
+///   that test disabled, the iteration cap does (`IterationLimit`, after
+///   exactly `max_newton_iterations` iterations).
+#[test]
+fn test_diff_cor_status() {
+    use outfit::DifferentialCorrectionStatus;
+
+    with_short_arc(|arc| {
+        let converged = arc
+            .correct(&DifferentialCorrectionConfig::default())
+            .unwrap();
+        assert_eq!(converged.status, DifferentialCorrectionStatus::Converged);
+
+        let unreachable = DifferentialCorrectionConfig {
+            convergence_threshold: 0.0,
+            ..DifferentialCorrectionConfig::default()
+        };
+        let stagnated = arc.correct(&unreachable).unwrap();
+        assert_eq!(stagnated.status, DifferentialCorrectionStatus::Stagnated);
+        assert!(!stagnated.status.is_converged());
+
+        let capped_config = DifferentialCorrectionConfig {
+            max_stagnation_iterations: usize::MAX,
+            max_newton_iterations: 12,
+            ..unreachable
+        };
+        let capped = arc.correct(&capped_config).unwrap();
+        assert_eq!(capped.status, DifferentialCorrectionStatus::IterationLimit);
+        assert_eq!(capped.total_newton_iterations, 12);
+    });
+}
+
+/// `differential_correction` reports a failed correction as an error.
+///
+/// It used to return the starting IOD orbit, as `Ok`, in place of a failed
+/// correction, so that a failure looked like a success. Without step control
+/// the correction of the short arc diverges: the error must come out.
+#[test]
+fn test_differential_correction_reports_failure() {
+    use outfit::constants::FitOrbitResult;
+    use outfit::differential_orbit_correction::differential_correction;
+
+    with_short_arc(|arc| {
+        let gauss = Gauss::builder().build().unwrap();
+        let unused_rng = StdRng::seed_from_u64(0);
+        let run = |config: &DifferentialCorrectionConfig| {
+            differential_correction(
+                &arc.observations,
+                arc.prepared.cache(),
+                arc.jpl,
+                &gauss,
+                config,
+                Some(&arc.iod),
+                &mut unused_rng.clone(),
+            )
+        };
+
+        let failed = run(&without_step_control());
+        assert!(
+            matches!(
+                failed,
+                Err(outfit::outfit_errors::OutfitError::DifferentialCorrectionDiverged)
+            ),
+            "expected DifferentialCorrectionDiverged, got {failed:?}"
+        );
+
+        let succeeded = run(&DifferentialCorrectionConfig::default())
+            .expect("the default correction converges");
+        assert!(matches!(
+            succeeded,
+            FitOrbitResult::DifferentialCorrection(_)
+        ));
+    });
 }

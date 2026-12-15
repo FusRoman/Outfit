@@ -408,7 +408,7 @@ pub use crate::initial_orbit_determination::FitIOD;
 // Differential correction entry points
 pub use crate::differential_orbit_correction::obs_dataset_api::FitLSQ;
 pub use crate::differential_orbit_correction::{
-    DifferentialCorrectionConfig, DifferentialCorrectionOutput,
+    DifferentialCorrectionConfig, DifferentialCorrectionOutput, DifferentialCorrectionStatus,
 };
 
 // A convenient crate-wide Result alias.
