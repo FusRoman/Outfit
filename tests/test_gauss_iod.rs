@@ -26,55 +26,65 @@ struct ExpectedResult {
     rms: f64,
 }
 
+/// RMS values regenerated when the IOD score stopped weighting the RA
+/// residual by cos²δ (`ra_error` is already the error on the RA coordinate):
+/// the selected orbits are unchanged, the RMS grew by 0.5 to 3 %.
+///
+/// Regenerated again when the Gauss correction started spacing the positions
+/// by their emission epochs $t_i - \rho_i / c$ instead of the observation
+/// epochs: the RMS fell from 68.9 to 65.3 (K09R05F), 0.578 to 0.368 (8467)
+/// and 19.1 to 2.12 (33803), and the semi-major axes moved towards those of
+/// the differential correction. The best triplet of K09R05F and 8467 now has
+/// another central observation, hence their new reference epochs.
 fn expected_results() -> Vec<ExpectedResult> {
     vec![
         ExpectedResult {
             orbit: OrbitalElements::Keplerian {
                 elements: KeplerianElements {
-                    reference_epoch: 57049.2684537375,
-                    semi_major_axis: 1.8017408357435853,
-                    eccentricity: 0.2835625947849,
-                    inclination: 0.20268281899795498,
-                    ascending_node_longitude: 0.007951791820480579,
-                    periapsis_argument: 1.2450647642589465,
-                    mean_anomaly: 0.44080487866260754,
+                    reference_epoch: 57049.229045139255,
+                    semi_major_axis: 1.8017408732527198,
+                    eccentricity: 0.2835587902379434,
+                    inclination: 0.20266403103412298,
+                    ascending_node_longitude: 0.007959395931132054,
+                    periapsis_argument: 1.2453753463668755,
+                    mean_anomaly: 0.44034637992711356,
                 },
                 uncertainty: None,
                 covariance: None,
             },
-            rms: 66.97479294795764,
+            rms: 65.27076884779036,
         },
         ExpectedResult {
             orbit: OrbitalElements::Keplerian {
                 elements: KeplerianElements {
-                    reference_epoch: 60672.2443617134,
-                    semi_major_axis: 3.2199380906766213,
-                    eccentricity: 0.062419209987893194,
-                    inclination: 0.1829771029880662,
-                    ascending_node_longitude: 0.030775930195269436,
-                    periapsis_argument: 1.9053705720361855,
-                    mean_anomaly: 4.980622835162594,
+                    reference_epoch: 60672.24111257213,
+                    semi_major_axis: 3.2119564635279123,
+                    eccentricity: 0.059725615558759645,
+                    inclination: 0.18310118358938404,
+                    ascending_node_longitude: 0.031211986856234362,
+                    periapsis_argument: 1.9318732909635716,
+                    mean_anomaly: 4.949051442345938,
                 },
                 uncertainty: None,
                 covariance: None,
             },
-            rms: 0.5739558188143986,
+            rms: 0.36843997926838434,
         },
         ExpectedResult {
             orbit: OrbitalElements::Keplerian {
                 elements: KeplerianElements {
-                    reference_epoch: 60465.26777915681,
-                    semi_major_axis: 2.1874983806597665,
-                    eccentricity: 0.2025641449546787,
-                    inclination: 0.11906245182869549,
-                    ascending_node_longitude: 3.091806395999626,
-                    periapsis_argument: 2.479324830682491,
-                    mean_anomaly: 4.934465465979427,
+                    reference_epoch: 60465.27575702649,
+                    semi_major_axis: 2.190386887126038,
+                    eccentricity: 0.20357455026284021,
+                    inclination: 0.11900454823183022,
+                    ascending_node_longitude: 3.09135781735424,
+                    periapsis_argument: 2.4744659978037937,
+                    mean_anomaly: 4.941936059758809,
                 },
                 uncertainty: None,
                 covariance: None,
             },
-            rms: 18.96375448637929,
+            rms: 2.1162500892033385,
         },
     ]
 }

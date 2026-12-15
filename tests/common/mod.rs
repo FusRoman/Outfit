@@ -230,9 +230,19 @@ pub fn approx_equal(current: &OrbitalElements, other: &OrbitalElements, tol: f64
 /// Scaling every check by the oracle's 1-σ keeps the test hardware
 /// independent while staying strict where the orbit is well determined.
 ///
+/// The reference epoch of a fit is that of the Gauss orbit it starts from,
+/// the light-time corrected epoch of the central observation of the chosen
+/// triplet. A change in the triplet choice moves that epoch, and the mean
+/// longitude with it, while the fitted orbit stays the same. The fitted orbit
+/// is therefore first carried to the oracle's epoch by two-body motion
+/// ([`shift_to_epoch`]), and the epoch itself is checked separately, so a
+/// moved epoch is reported as such and not as a drift of the mean longitude.
+/// This is exact for a two-body fit only.
+///
 /// Checks, with `σ_i` the oracle's 1-σ uncertainty on element `i`:
 ///
-/// * elements: `|Δx_i| ≤ sigma_fraction · σ_i`;
+/// * reference epoch: `|Δt| ≤` [`EPOCH_TOL_DAYS`];
+/// * elements, at the oracle's epoch: `|Δx_i| ≤ sigma_fraction · σ_i`;
 /// * uncertainties: `|Δσ_i| ≤ cov_fraction · σ_i`;
 /// * covariance: `|ΔC_ij| ≤ cov_fraction · σ_i · σ_j`, i.e. a bound on the
 ///   change of the correlation-normalised matrix, which stays meaningful for
@@ -297,20 +307,31 @@ pub fn assert_equinoctial_within_sigma(
         e_exp.tan_half_incl_cos_node,
         e_exp.mean_longitude,
     ];
-    let x_act = [
-        e_act.semi_major_axis,
-        e_act.eccentricity_sin_lon,
-        e_act.eccentricity_cos_lon,
-        e_act.tan_half_incl_sin_node,
-        e_act.tan_half_incl_cos_node,
-        e_act.mean_longitude,
-    ];
-
     let mut failures = Vec::new();
 
-    // Elements, in units of σ.
-    let (worst_el, worst_el_dev) =
-        worst_deviation((0..6).map(|i| (i, (x_act[i] - x_exp[i]).abs() / sigma[i])));
+    // Reference epoch, then the fitted orbit carried to the oracle's epoch.
+    let epoch_shift = e_exp.reference_epoch - e_act.reference_epoch;
+    if exceeds(epoch_shift.abs(), EPOCH_TOL_DAYS) {
+        failures.push(format!(
+            "reference epoch moved by {epoch_shift:.6e} d (bound {EPOCH_TOL_DAYS:.1e} d): \
+             expected {}, got {} (a different central observation of the Gauss triplet; \
+             the elements below are compared at the oracle's epoch)",
+            e_exp.reference_epoch, e_act.reference_epoch
+        ));
+    }
+    let (x_act, u_act, c_act) = shift_to_epoch(e_act, u_act, c_act, epoch_shift);
+    let (u_act, c_act) = (&u_act, &c_act);
+
+    // Elements, in units of σ; the mean longitude difference is taken modulo 2π.
+    let (worst_el, worst_el_dev) = worst_deviation((0..6).map(|i| {
+        let diff = x_act[i] - x_exp[i];
+        let diff = if i == 5 {
+            (diff + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU) - std::f64::consts::PI
+        } else {
+            diff
+        };
+        (i, diff.abs() / sigma[i])
+    }));
     if exceeds(worst_el_dev, sigma_fraction) {
         failures.push(format!(
             "element `{}` deviates by {worst_el_dev:.3e} σ (bound {sigma_fraction:.1e} σ): \
@@ -374,6 +395,65 @@ pub fn assert_equinoctial_within_sigma(
         "{label}: fitted orbit differs from the oracle:\n  - {}",
         failures.join("\n  - ")
     );
+}
+
+/// Bound on the change of the reference epoch in
+/// [`assert_equinoctial_within_sigma`], in days (about 1 ms): far above the
+/// rounding of a light-time corrected epoch, far below the minutes between
+/// two observations of a night.
+#[allow(dead_code)]
+pub const EPOCH_TOL_DAYS: f64 = 1e-8;
+
+/// Carry a two-body equinoctial orbit, its uncertainty and its covariance
+/// forward by `dt` days.
+///
+/// Only the mean longitude moves, by $n\,\Delta t$ with
+/// $n = k / a^{3/2}$. The covariance becomes $\Phi C \Phi^T$, where $\Phi$ is
+/// the identity except $\partial\lambda / \partial a = -\tfrac{3}{2}\,(n / a)\,\Delta t$;
+/// the uncertainties are the square roots of its diagonal. Without a
+/// covariance, the uncertainties are kept as they are.
+///
+/// Return
+/// ----------
+/// * The elements in the order of [`assert_equinoctial_within_sigma`], the
+///   uncertainty and the covariance at the new epoch.
+#[allow(dead_code)]
+fn shift_to_epoch(
+    elements: &outfit::orbit_type::equinoctial_element::EquinoctialElements,
+    uncertainty: &Option<outfit::orbit_type::uncertainty::EquinoctialUncertainty>,
+    covariance: &Option<OrbitalCovariance>,
+    dt: f64,
+) -> (
+    [f64; 6],
+    Option<outfit::orbit_type::uncertainty::EquinoctialUncertainty>,
+    Option<OrbitalCovariance>,
+) {
+    let a = elements.semi_major_axis;
+    let mean_motion = outfit::constants::GAUSS_GRAV / a.powf(1.5);
+    let shifted = [
+        a,
+        elements.eccentricity_sin_lon,
+        elements.eccentricity_cos_lon,
+        elements.tan_half_incl_sin_node,
+        elements.tan_half_incl_cos_node,
+        elements.mean_longitude + mean_motion * dt,
+    ];
+
+    let mut transition = nalgebra::Matrix6::<f64>::identity();
+    transition[(5, 0)] = -1.5 * mean_motion / a * dt;
+    let covariance = covariance.as_ref().map(|c| OrbitalCovariance {
+        matrix: transition * c.matrix * transition.transpose(),
+    });
+
+    let uncertainty = match (uncertainty, &covariance) {
+        (Some(u), Some(c)) => {
+            let mut u = u.clone();
+            u.mean_longitude = c.matrix[(5, 5)].sqrt();
+            Some(u)
+        }
+        (u, _) => u.clone(),
+    };
+    (shifted, uncertainty, covariance)
 }
 
 /// `true` when `deviation` is above `bound` or is NaN (a NaN must fail).

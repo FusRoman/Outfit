@@ -38,8 +38,12 @@
 //!    `max_perihelion_au` are rejected.
 //! 5. **Correction.** The state is refined iteratively with exact $f$–$g$
 //!    coefficients from the universal Kepler solution, until the positions
-//!    change by less than `newton_eps` (relative). If the correction fails,
-//!    the preliminary orbit is kept.
+//!    change by less than `newton_eps` (relative). Each position
+//!    $\mathbf{r}_i$ is where the object was at its emission epoch
+//!    $t_i - \rho_i / c_{light}$, so the $f$–$g$ coefficients use the
+//!    intervals between these emission epochs, recomputed from the current
+//!    $\rho_i$ at each iteration. If the correction does not converge within
+//!    `newton_max_it` iterations, or fails, the preliminary orbit is kept.
 //! 6. **Selection.** Up to `max_tested_solutions` roots are solved;
 //!    [`TripletIODMethod::solve_triplet`] returns the first corrected orbit,
 //!    else the first preliminary one.
@@ -52,7 +56,11 @@
 //! * Milani, A. & Gronchi, G. F. (2010), *Theory of Orbit Determination*,
 //!   Cambridge University Press, chapter 9.
 //! * The OrbFit software (`gaussn` routines), whose conventions this
-//!   implementation follows.
+//!   implementation follows, with one deliberate difference: OrbFit spaces
+//!   the corrected positions by the intervals between the observation
+//!   epochs. That biases the orbit by the change of light time between the
+//!   observations (about 1e-4 in relative terms on the 2015 AB triplets of
+//!   the tests), so the orbits of Outfit and OrbFit differ by that much.
 
 pub mod params;
 pub mod result;
@@ -132,6 +140,18 @@ impl Gauss {
     ///
     /// [`TripletIODMethod::solve_triplet`] picks one of them (the first
     /// corrected orbit, else the first preliminary one).
+    ///
+    /// Return
+    /// ----------
+    /// * Between 1 and `max_tested_solutions` solutions.
+    /// * [`OutfitError::GaussPrelimOrbitFailed`] if an input of the triplet is
+    ///   not finite or two epochs are equal.
+    /// * [`OutfitError::SingularDirectionMatrix`] if the three lines of sight
+    ///   are coplanar.
+    /// * [`OutfitError::PolynomialRootFindingFailed`] if the root finder
+    ///   failed.
+    /// * [`OutfitError::GaussNoRootsFound`] if no root gives an admissible
+    ///   solution.
     pub fn solve_all(&self, triplet: &ObsTriplet) -> Result<Vec<GaussResult>, OutfitError> {
         solver::solve_all(triplet, &self.params)
     }
@@ -340,6 +360,16 @@ mod best_orbit_tests {
 
     /// Regression value of the best-orbit quality, computed with the in-house
     /// reader.
+    ///
+    /// The value went from 225.9 to 2779 when the Gauss correction started
+    /// spacing the positions by their emission epochs instead of the
+    /// observation epochs. On noise-free observations computed from the
+    /// differential-correction orbit of 2015 AB, the new intervals recover
+    /// that orbit to 2e-8 in semi-major axis, against a bias of 2.5e-4 with
+    /// the old ones. On the real observations the noise moves the Gauss
+    /// orbits by about -6e-4 in semi-major axis, and the old bias happened to
+    /// cancel part of it: the lower old value was a coincidence of this
+    /// object, not a better orbit.
     #[cfg(feature = "ephem-builtin")]
     #[test]
     fn test_best_orbit_quality_regression_value() {
@@ -354,7 +384,7 @@ mod best_orbit_tests {
 
         assert_relative_eq!(
             quality,
-            222.16583132287812,
+            2779.376883458566,
             max_relative = REGRESSION_MAX_RELATIVE
         );
     }

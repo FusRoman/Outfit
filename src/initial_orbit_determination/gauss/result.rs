@@ -13,8 +13,8 @@
 //!   and the Gibbs method, without any iterative refinement.
 //!
 //! - **`CorrectedOrbit`**  
-//!   A corrected orbit obtained after at least one iteration of refinement, typically
-//!   using velocity correction or Lagrange coefficient adjustments.
+//!   An orbit whose iterative refinement (exact Lagrange coefficients) converged
+//!   within the iteration budget.
 //!
 //! Both variants wrap an [`crate::orbit_type::OrbitalElements`] value, which can hold Keplerian,
 //! Equinoctial, or Cometary elements depending on the solution domain.

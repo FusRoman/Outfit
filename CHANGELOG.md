@@ -94,6 +94,29 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ### Changed
 
+- **Gauss correction uses the light-time corrected intervals**
+  - Each position of the Gauss correction is where the object was when the
+    light left it, at $t_i - \rho_i / c$. The correction now spaces the
+    positions by the intervals between these emission epochs, recomputed at
+    each iteration, instead of the intervals between the observation epochs
+    (the OrbFit convention). The change of distance between the
+    observations (35 s of light time on the 2015 AB triplets) no longer
+    biases the orbit.
+  - On noise-free synthetic triplets the state is recovered to 1e-10
+    (relative) instead of 1e-4, and the correction fails on 3 bound orbits
+    out of 2000 instead of 85. On noise-free observations computed from the
+    differential-correction orbit of 2015 AB, the semi-major axis is
+    recovered to 2e-8 AU instead of 2.5e-4 AU.
+  - Gauss orbits now differ from those of OrbFit, by about 1e-4 in relative
+    terms. The IOD RMS of the test fixtures fell (33803: 19.1 to 2.1; 8467:
+    0.58 to 0.37; 2015 AB: 68.9 to 65.3); the best triplets changed, and
+    with them the reference epochs of the IOD and differential-correction
+    orbits. All Gauss and differential-correction oracles are regenerated.
+    One setting got worse: the best-orbit quality of a 2015 AB unit test
+    went from 225.9 to 2779. There the noise moves the Gauss orbits by about
+    -6e-4 AU in semi-major axis and the old bias (+2.5e-4 AU) happened to
+    cancel part of it.
+
 - `propagate_universal` now delegates to an internal
   `propagate_universal_detailed`, which also exposes the intermediate
   quantities needed by the derivatives. A new regression test pins its
@@ -123,6 +146,52 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ### Fixed
 
+- **Gauss correction could return an orbit at epoch MJD 0**
+  - When no iteration of the Gauss correction loop succeeded, the loop still
+    returned a "corrected" state: the preliminary positions and velocity with
+    an epoch of `0.0`. That orbit was preferred over the valid preliminary
+    one.
+  - The correction now fails in that case, and the preliminary orbit is
+    kept.
+- **Gauss solver hung on a triplet with equal epochs or non-finite inputs**
+  - Two equal epochs (or a NaN or infinite angle, epoch or observer
+    position) made the coefficients of the degree-8 polynomial NaN, and the
+    initial guess of the Aberth root finder then looped forever. The
+    trajectory pipeline already discards such triplets, but a triplet built
+    directly (`ObsTriplet::new`, then `Gauss::solve_triplet` or
+    `Gauss::solve_all`) could block the caller.
+  - Such a triplet now fails with `OutfitError::GaussPrelimOrbitFailed`, and
+    the root finder rejects non-finite coefficients with
+    `OutfitError::PolynomialRootFindingFailed`.
+- **IOD scoring of observations near RA = 0**
+  - The RA residual of the IOD score was only reduced when larger than π:
+    a measured RA just above 0 against a computed RA just below 2π gave a
+    residual of nearly 2π, so a good candidate could be ranked as the worst.
+  - The difference is now reduced on both sides. Results are unchanged
+    whenever the old reduction was already right.
+- **IOD score under-weighted the RA residuals by cos²δ**
+  - `ra_error` is the uncertainty on the RA coordinate (the on-sky error
+    divided by cos δ, photom convention), but the IOD score also multiplied
+    the RA residual by cos δ. RA residuals now weigh `(Δα / σα)²`, as in the
+    differential correction.
+  - IOD RMS values change (oracles regenerated: +0.5 to +3 % on the test
+    fixtures); the selected orbits of the fixtures are unchanged.
+- **Non-converged Gauss correction reported as a corrected orbit**
+  - When the correction loop exhausted `newton_max_it` without reaching
+    `newton_eps`, its last iterate was returned as `CorrectedOrbit`. The
+    correction must now converge; otherwise the preliminary orbit is kept.
+- **Test data and examples fed degrees as radians**
+  - `tests/data/test_data_traj_str.parquet` stores RA and Dec in degrees,
+    while photom expects radians. `test_iod_from_polars` and the
+    `fit_iod_parallel`, `run_full_iod` and `run_full_iod_parallel` examples
+    now convert them; the `test_iod_from_polars` oracle is regenerated (one
+    single-night trajectory now has no viable Gauss orbit and is tested as
+    such, and a three-night trajectory replaces a failing one).
+- **One unscorable candidate stopped the whole IOD search**
+  - A candidate orbit without an equinoctial form (parabolic, for example)
+    made the search for the trajectory return an error immediately.
+  - Such a candidate is now skipped and recorded as the last error, like a
+    failed solve.
 - **Universal propagation panicked on a non-finite initial state**
   - A NaN in the position, velocity or epochs gave a NaN `alpha`, which was
     classified as parabolic; the parabolic preliminary solver then panicked

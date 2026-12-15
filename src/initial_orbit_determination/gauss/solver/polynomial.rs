@@ -137,13 +137,22 @@ impl GaussPolynomial {
 /// ----------
 /// * The roots, possibly none. Reaching `max_iterations` is not an error:
 ///   the current roots are used.
-/// * [`OutfitError::PolynomialRootFindingFailed`] if the root finder failed.
+/// * [`OutfitError::PolynomialRootFindingFailed`] if a coefficient is not
+///   finite or the root finder failed.
 pub(crate) fn real_positive_roots(
     coefficients: &[f64; 9],
     max_iterations: u32,
     aberth_epsilon: f64,
     root_imag_eps: f64,
 ) -> Result<SmallVec<[f64; 8]>, OutfitError> {
+    // The Aberth initial guess searches for a radius with an unbounded loop
+    // that never ends on a NaN or infinite coefficient.
+    if !coefficients
+        .iter()
+        .all(|coefficient| coefficient.is_finite())
+    {
+        return Err(OutfitError::PolynomialRootFindingFailed);
+    }
     let roots = aberth(coefficients, max_iterations, aberth_epsilon);
     match roots.stop_reason {
         StopReason::Converged(_) | StopReason::MaxIteration(_) => Ok(roots
@@ -188,6 +197,56 @@ mod tests {
             roots.as_slice(),
             [1.3856312487504954, 0.7328107254669438, 0.9540135094917113]
         );
+    }
+
+    #[test]
+    fn test_real_positive_roots_of_simple_polynomials() {
+        let mut coefficients = [0.0; 9];
+        coefficients[8] = 1.0;
+
+        // r^8 - 1: roots on the unit circle, only r = 1 is real and positive.
+        coefficients[0] = -1.0;
+        let roots = real_positive_roots(&coefficients, 50, 1e-12, 1e-6).unwrap();
+        assert_eq!(roots.len(), 1);
+        assert!((roots[0] - 1.0).abs() < 1e-10);
+
+        // r^8 + 1: no real root.
+        coefficients[0] = 1.0;
+        let roots = real_positive_roots(&coefficients, 50, 1e-12, 1e-6).unwrap();
+        assert!(roots.is_empty());
+    }
+
+    /// Before the check, the Aberth initial guess looped forever on these.
+    #[test]
+    fn test_non_finite_coefficients_are_rejected() {
+        for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let polynomial = GaussPolynomial {
+                coeff_r2_pow6: -2.6,
+                coeff_r2_pow3: value,
+                coeff_constant: -0.47,
+            };
+            assert!(matches!(
+                real_positive_roots(&polynomial.coefficients(), 50, 1e-6, 1e-6),
+                Err(OutfitError::PolynomialRootFindingFailed)
+            ));
+        }
+    }
+
+    #[test]
+    fn test_roots_are_zeros_of_the_gauss_polynomial() {
+        let triplet = triplet_2015ab(observers_2015ab());
+        let polynomial = GaussPolynomial::new(&triplet, &GaussGeometry::new(&triplet).unwrap());
+        let coefficients = polynomial.coefficients();
+        let evaluate = |r: f64| coefficients.iter().rev().fold(0.0, |acc, c| acc * r + c);
+
+        let roots = real_positive_roots(&coefficients, 50, 1e-6, 1e-6).unwrap();
+        assert_eq!(roots.len(), 3);
+        assert!(roots.len() as u32 <= polynomial.positive_root_upper_bound());
+        for root in roots {
+            // Relative to the size of the largest term at this root.
+            let scale = root.powi(8);
+            assert!(evaluate(root).abs() < 1e-10 * scale, "root {root}");
+        }
     }
 
     #[test]

@@ -226,6 +226,74 @@ mod tests {
     }
 
     #[test]
+    fn test_positions_satisfy_the_gauss_equations() {
+        let triplet = triplet_2015ab(observers_2015ab());
+        let geometry = GaussGeometry::new(&triplet).unwrap();
+        let coplanarity = geometry.coplanarity_coefficients(1.3856312487504951);
+
+        let (positions, epoch) =
+            heliocentric_positions(&triplet, &geometry, &coplanarity, 0.0).unwrap();
+
+        // c1 r1 - r2 + c3 r3 = 0.
+        assert!((positions * coplanarity).norm() < 1e-14);
+        // Each position is the observer plus a positive distance along the
+        // line of sight.
+        let mut central_distance = 0.0;
+        for obs in 0..3 {
+            let topocentric = positions.column(obs) - triplet.observer_helio_position.column(obs);
+            let distance = topocentric.dot(&geometry.line_of_sight.column(obs));
+            assert!(distance > 0.0);
+            assert!((topocentric - distance * geometry.line_of_sight.column(obs)).norm() < 1e-14);
+            if obs == 1 {
+                central_distance = distance;
+            }
+        }
+        // Light-time correction of the central epoch.
+        assert!((epoch - (triplet.time[1] - central_distance / VLIGHT_AU)).abs() < 1e-9);
+    }
+
+    /// On an exact circular orbit, the Herrick–Gibbs velocity matches the
+    /// true velocity up to its truncation error, of order τ⁴.
+    #[test]
+    fn test_gibbs_velocity_on_a_circular_orbit() {
+        // Circular orbit of radius 1 AU: the mean motion is k rad/day.
+        let (dt_first, dt_last) = (-3.0, 2.0);
+        let position_at = |dt: f64| {
+            let angle = GAUSS_GRAV * dt;
+            Vector3::new(angle.cos(), angle.sin(), 0.0)
+        };
+        let positions = Matrix3::from_columns(&[
+            position_at(dt_first),
+            position_at(0.0),
+            position_at(dt_last),
+        ]);
+
+        let velocity = gibbs_velocity(&positions, GAUSS_GRAV * dt_first, GAUSS_GRAV * dt_last);
+
+        let expected = Vector3::new(0.0, GAUSS_GRAV, 0.0);
+        assert!((velocity - expected).norm() < 1e-7 * GAUSS_GRAV);
+    }
+
+    #[test]
+    fn test_accept_root_applies_the_orbit_filter() {
+        let triplet = triplet_2015ab(observers_2015ab());
+        let geometry = GaussGeometry::new(&triplet).unwrap();
+        let admissible_root = 1.3856312487504951;
+        let spurious_root = 0.732_810_725_466_943_7;
+        let mut params = GaussParams::default();
+
+        assert!(accept_root(&triplet, &geometry, &params, admissible_root).is_some());
+        assert!(accept_root(&triplet, &geometry, &params, spurious_root).is_none());
+
+        // The orbit of 2015 AB has e ≈ 0.28 and q ≈ 1.29 AU.
+        params.orbit_filter.max_ecc = 0.1;
+        assert!(accept_root(&triplet, &geometry, &params, admissible_root).is_none());
+        params.orbit_filter = GaussParams::default().orbit_filter;
+        params.orbit_filter.max_perihelion_au = 1.0;
+        assert!(accept_root(&triplet, &geometry, &params, admissible_root).is_none());
+    }
+
+    #[test]
     fn test_gibbs_correction() {
         let geometry = GaussGeometry::new(&triplet_2015ab(Matrix3::zeros())).unwrap();
 

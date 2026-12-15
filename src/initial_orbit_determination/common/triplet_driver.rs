@@ -133,12 +133,24 @@ pub fn estimate_best_orbit_over_triplets<M: TripletIODMethod + ?Sized>(
                 }
             };
 
-            let equinoctial_elements = M::orbit_of(&solution)
-                .to_equinoctial()?
-                .as_equinoctial()
-                .ok_or(OutfitError::InvalidConversion(
-                    "Conversion to equinoctial elements failed".to_string(),
-                ))?;
+            // A candidate without an equinoctial form (parabolic orbit, …)
+            // cannot be scored: skip it, like a failed solve.
+            let equinoctial_elements = match M::orbit_of(&solution)
+                .to_equinoctial()
+                .map(|orbit| orbit.as_equinoctial())
+            {
+                Ok(Some(elements)) => elements,
+                Ok(None) => {
+                    last_error = Some(OutfitError::InvalidConversion(
+                        "Conversion to equinoctial elements failed".to_string(),
+                    ));
+                    continue;
+                }
+                Err(e) => {
+                    last_error = Some(e);
+                    continue;
+                }
+            };
 
             let rms = match score_orbit(
                 observations,
@@ -177,5 +189,122 @@ pub fn estimate_best_orbit_over_triplets<M: TripletIODMethod + ?Sized>(
             cause: Box::new(root_cause),
             attempts: n_attempts,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use rand::{rngs::StdRng, SeedableRng};
+
+    use super::*;
+    use crate::{
+        cache::OutfitCache,
+        constants::FitOrbitResult,
+        initial_orbit_determination::{
+            common::{params::DatasetPreparation, scoring::test_obs_ext::corrected_dataset_2015ab},
+            gauss::{Gauss, GaussResult},
+        },
+        orbit_type::cometary_element::CometaryElements,
+        test_fixture::{JPL_EPHEM_HORIZON, UT1_PROVIDER},
+    };
+
+    /// Gauss, except that its first solution is a parabolic orbit, which has
+    /// no equinoctial form.
+    struct FirstSolutionParabolic {
+        gauss: Gauss,
+        calls: AtomicUsize,
+    }
+
+    impl IODMethod for FirstSolutionParabolic {
+        type Solution = GaussResult;
+
+        fn preparation(&self) -> &DatasetPreparation {
+            self.gauss.preparation()
+        }
+
+        fn estimate_best_orbit(
+            &self,
+            observations: &[&Observation],
+            ctx: &IODContext<'_>,
+            rng: &mut impl Rng,
+        ) -> Result<(GaussResult, f64), OutfitError> {
+            estimate_best_orbit_over_triplets(self, observations, ctx, rng)
+        }
+
+        fn into_fit_result(solution: GaussResult, rms: f64) -> FitOrbitResult {
+            Gauss::into_fit_result(solution, rms)
+        }
+    }
+
+    impl TripletIODMethod for FirstSolutionParabolic {
+        fn triplet_selection(&self) -> &TripletSelection {
+            self.gauss.triplet_selection()
+        }
+
+        fn monte_carlo(&self) -> &MonteCarlo {
+            self.gauss.monte_carlo()
+        }
+
+        fn rms_window(&self) -> &RmsWindow {
+            self.gauss.rms_window()
+        }
+
+        fn solve_triplet(&self, triplet: &ObsTriplet) -> Result<GaussResult, OutfitError> {
+            if self.calls.fetch_add(1, Ordering::Relaxed) == 0 {
+                return Ok(GaussResult::PrelimOrbit(OrbitalElements::Cometary {
+                    elements: CometaryElements {
+                        reference_epoch: triplet.time[1],
+                        perihelion_distance: 1.0,
+                        eccentricity: 1.0,
+                        inclination: 0.1,
+                        ascending_node_longitude: 0.2,
+                        periapsis_argument: 0.3,
+                        true_anomaly: 0.4,
+                    },
+                    uncertainty: None,
+                    covariance: None,
+                }));
+            }
+            self.gauss.solve_triplet(triplet)
+        }
+
+        fn orbit_of(solution: &GaussResult) -> &OrbitalElements {
+            solution.get_orbit()
+        }
+    }
+
+    /// A candidate whose orbit cannot be scored is skipped: the search goes
+    /// on with the other candidates instead of failing.
+    #[test]
+    fn test_unconvertible_candidate_does_not_stop_the_search() {
+        let dataset = corrected_dataset_2015ab();
+        let traj = dataset
+            .materialize_trajectory("K09R05F")
+            .unwrap()
+            .collect_into_vec();
+        let cache = OutfitCache::build(&dataset, &JPL_EPHEM_HORIZON, &UT1_PROVIDER, true).unwrap();
+        let method = FirstSolutionParabolic {
+            gauss: Gauss::builder()
+                .n_noise_realizations(2)
+                .max_obs_for_triplets(traj.len())
+                .build()
+                .unwrap(),
+            calls: AtomicUsize::new(0),
+        };
+
+        let result = method.estimate_best_orbit(
+            &traj,
+            &IODContext::new(&cache, &JPL_EPHEM_HORIZON),
+            &mut StdRng::seed_from_u64(42),
+        );
+
+        let (solution, rms) = result.expect("the other candidates must still be tried");
+        assert!(rms.is_finite());
+        assert!(!matches!(
+            solution.get_orbit(),
+            OrbitalElements::Cometary { .. }
+        ));
     }
 }

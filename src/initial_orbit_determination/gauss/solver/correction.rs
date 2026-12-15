@@ -1,10 +1,11 @@
 //! Step 7: iterative correction of a preliminary state with exact $f$–$g$
 //! coefficients.
 
-use nalgebra::Vector3;
+use nalgebra::{Matrix3, Vector3};
 
 use super::geometry::GaussGeometry;
 use super::preliminary::{heliocentric_positions, passes_orbit_filter, GaussState};
+use crate::constants::VLIGHT_AU;
 use crate::initial_orbit_determination::common::triplets::ObsTriplet;
 use crate::initial_orbit_determination::gauss::GaussParams;
 use crate::kepler::velocity_correction_with_guess;
@@ -13,6 +14,30 @@ use crate::kepler::velocity_correction_with_guess;
 /// plain mean.
 fn mean_velocity(from_first: &Vector3<f64>, from_last: &Vector3<f64>) -> Vector3<f64> {
     (from_first + from_last) * 0.5
+}
+
+/// Time intervals from the central position to the first and last ones,
+/// $(t_1 - \rho_1/c) - (t_2 - \rho_2/c)$ and $(t_3 - \rho_3/c) - (t_2 - \rho_2/c)$.
+///
+/// Each position is where the object was when the light reaching the
+/// observer at $t_i$ left it, one light time $\rho_i / c$ earlier. The
+/// intervals between these emission epochs, not between the observation
+/// epochs, separate the three positions along the orbit.
+///
+/// Arguments
+/// -----------------
+/// * `positions` – Heliocentric positions, one column per epoch `[AU]`.
+///
+/// Return
+/// ----------
+/// * `(dt_first, dt_last)` in days.
+fn emission_intervals(triplet: &ObsTriplet, positions: &Matrix3<f64>) -> (f64, f64) {
+    let emission_epoch = |obs: usize| {
+        let distance = (positions.column(obs) - triplet.observer_helio_position.column(obs)).norm();
+        triplet.time[obs] - distance / VLIGHT_AU
+    };
+    let central = emission_epoch(1);
+    (emission_epoch(0) - central, emission_epoch(2) - central)
 }
 
 /// Coplanarity coefficients from the exact Lagrange coefficients of the two
@@ -47,12 +72,17 @@ fn coplanarity_from_lagrange(
 /// 1. solves the two-body problem from $\mathbf{r}_2, \mathbf{v}_2$ towards
 ///    $\mathbf{r}_1$ and $\mathbf{r}_3$ ([`velocity_correction_with_guess`],
 ///    warm-started on the universal anomaly of the previous iteration) and
-///    takes the mean of the two velocity estimates;
+///    takes the mean of the two velocity estimates. The time intervals are
+///    those between the emission epochs of the current positions
+///    ([`emission_intervals`]): unlike OrbFit, which uses the intervals
+///    between observation epochs, the solution is then exact on noise-free
+///    observations;
 /// 2. rebuilds the coplanarity coefficients from the $f$–$g$ coefficients, then the
 ///    positions and the epoch ([`heliocentric_positions`]);
 /// 3. rejects the whole correction if the new orbit fails the orbit filter;
-/// 4. stops when the relative change of the positions (Frobenius norm) is at
-///    most `newton_eps`, or after `newton_max_it` iterations.
+/// 4. succeeds when the relative change of the positions (Frobenius norm) is
+///    at most `newton_eps`, and fails after `newton_max_it` iterations
+///    without convergence.
 ///
 /// An iteration whose two-body solutions, $f$–$g$ combination or positions
 /// are degenerate is skipped, with the state left unchanged.
@@ -64,10 +94,11 @@ fn coplanarity_from_lagrange(
 ///
 /// Return
 /// ----------
-/// * The corrected state. **Known issue**: when no iteration succeeds, the
-///   returned state is the initial one with an epoch of `0.0`.
-/// * `None` if the time intervals are degenerate, or if an iteration produced
-///   an orbit failing (or unable to evaluate) the orbit filter.
+/// * The state of the iteration that converged.
+/// * `None` if the emission intervals are degenerate, if the correction did not
+///   converge within `newton_max_it` iterations, or if an iteration produced
+///   an orbit failing (or unable to evaluate) the orbit filter. The caller
+///   then keeps the preliminary state.
 pub(crate) fn correct_state(
     triplet: &ObsTriplet,
     geometry: &GaussGeometry,
@@ -79,19 +110,17 @@ pub(crate) fn correct_state(
 
     let mut positions = initial.positions;
     let mut velocity = initial.velocity;
-    let mut epoch = 0.0_f64;
 
     // Universal anomaly of each side, reused as the next starting guess.
     let mut psi_guess_first: Option<f64> = None;
     let mut psi_guess_last: Option<f64> = None;
 
-    let dt_first = triplet.time[0] - triplet.time[1];
-    let dt_last = triplet.time[2] - triplet.time[1];
-    if dt_first.abs() <= f64::EPSILON || dt_last.abs() <= f64::EPSILON {
-        return None;
-    }
-
     for _ in 0..params.solver.newton_max_it {
+        let (dt_first, dt_last) = emission_intervals(triplet, &positions);
+        if dt_first.abs() <= f64::EPSILON || dt_last.abs() <= f64::EPSILON {
+            return None;
+        }
+
         let position_first = positions.column(0).into_owned();
         let position_central = positions.column(1).into_owned();
         let position_last = positions.column(2).into_owned();
@@ -153,20 +182,20 @@ pub(crate) fn correct_state(
         }
         let relative_change = (new_positions - positions).norm() / positions_norm;
 
+        if relative_change <= params.solver.newton_eps {
+            return Some(GaussState {
+                positions: new_positions,
+                velocity: new_velocity,
+                epoch: new_epoch,
+            });
+        }
+
         positions = new_positions;
         velocity = new_velocity;
-        epoch = new_epoch;
-
-        if relative_change <= params.solver.newton_eps {
-            break;
-        }
     }
 
-    Some(GaussState {
-        positions,
-        velocity,
-        epoch,
-    })
+    // Iteration budget exhausted without convergence.
+    None
 }
 
 #[cfg(test)]
@@ -177,6 +206,30 @@ mod tests {
     };
     use crate::initial_orbit_determination::gauss::Gauss;
     use nalgebra::Matrix3;
+
+    /// With $r_i = f_i r_2 + g_i v_2$, the coefficients returned satisfy
+    /// $c_1 r_1 - r_2 + c_3 r_3 = 0$ whatever $r_2$ and $v_2$.
+    #[test]
+    fn test_coplanarity_from_lagrange_closes_the_triangle() {
+        let (f_first, g_first, f_last, g_last) = (0.98, -3.1, 0.97, 2.2);
+        let central_position = Vector3::new(0.3, -1.1, 0.4);
+        let central_velocity = Vector3::new(0.012, 0.004, -0.002);
+        let position = |f: f64, g: f64| f * central_position + g * central_velocity;
+
+        let c = coplanarity_from_lagrange(f_first, g_first, f_last, g_last).unwrap();
+        let closure =
+            c[0] * position(f_first, g_first) - central_position + c[2] * position(f_last, g_last);
+        assert_eq!(c[1], -1.0);
+        assert!(closure.norm() < 1e-15);
+    }
+
+    #[test]
+    fn test_coplanarity_from_lagrange_rejects_degenerate_coefficients() {
+        // f1 g3 - f3 g1 = 0.
+        assert!(coplanarity_from_lagrange(1.0, 2.0, 0.5, 1.0).is_none());
+        assert!(coplanarity_from_lagrange(f64::NAN, 2.0, 0.5, 1.0).is_none());
+        assert!(coplanarity_from_lagrange(1.0, f64::INFINITY, 0.5, 1.0).is_none());
+    }
 
     #[test]
     fn test_orbit_correction() {
@@ -246,25 +299,91 @@ mod tests {
         assert_eq!(
             corrected.positions.as_slice(),
             [
-                -0.2878540141559046,
-                1.06440723593647,
-                0.7472540422835182,
-                -0.6231216182863288,
-                1.0076797497536536,
-                0.7081256342111117,
-                -0.8435611164802848,
-                0.9372882749205873,
-                0.6591838430228917
+                -0.2878475400159061,
+                1.064352892655587,
+                0.7471510242777697,
+                -0.6231134809123483,
+                1.007611745270496,
+                0.7080311474197544,
+                -0.843546337102501,
+                0.937207940265302,
+                0.6590949975200034
             ]
         );
         assert_eq!(
             corrected.velocity.as_slice(),
             [
-                -0.01552430997997215,
-                -0.003984105628190942,
-                -0.002764015774295272
+                -0.015524413822678163,
+                -0.003984996161372212,
+                -0.002763703223135509
             ]
         );
-        assert_eq!(corrected.epoch, 57049.24233491307);
+        assert_eq!(corrected.epoch, 57049.24233558706);
+    }
+
+    /// When no iteration of the correction succeeds, there is no corrected
+    /// state: the caller must fall back on the preliminary orbit. A zero
+    /// velocity makes every two-body solution fail (zero angular momentum).
+    #[test]
+    fn test_correction_without_successful_iteration_gives_none() {
+        let triplet = triplet_2015ab(observers_2015ab());
+        let geometry = GaussGeometry::new(&triplet).unwrap();
+        let preliminary = GaussState {
+            positions: Matrix3::new(
+                -0.288_119_690_673_496,
+                1.0666372979405205,
+                0.751_481_548_179_728_3,
+                -0.623_550_051_003_163_9,
+                1.011_260_185_597_692,
+                0.713_100_363_506_241_4,
+                -0.844_585_047_518_766_5,
+                0.942_853_945_425_542_1,
+                0.665_339_154_117_050_1,
+            )
+            .transpose(),
+            velocity: Vector3::zeros(),
+            epoch: 57049.24229942721,
+        };
+
+        let corrected = correct_state(&triplet, &geometry, &GaussParams::default(), &preliminary);
+
+        assert_eq!(corrected, None);
+    }
+
+    /// A correction that does not reach `newton_eps` within `newton_max_it`
+    /// iterations is not a corrected orbit: the caller keeps the preliminary
+    /// one. One iteration is not enough to converge on this triplet.
+    #[test]
+    fn test_correction_without_convergence_gives_none() {
+        let triplet = triplet_2015ab(observers_2015ab());
+        let geometry = GaussGeometry::new(&triplet).unwrap();
+        let preliminary = GaussState {
+            positions: Matrix3::new(
+                -0.288_119_690_673_496,
+                1.0666372979405205,
+                0.751_481_548_179_728_3,
+                -0.623_550_051_003_163_9,
+                1.011_260_185_597_692,
+                0.713_100_363_506_241_4,
+                -0.844_585_047_518_766_5,
+                0.942_853_945_425_542_1,
+                0.665_339_154_117_050_1,
+            )
+            .transpose(),
+            velocity: Vector3::new(
+                -1.554_984_513_777_466_3E-2,
+                -3.876_936_109_837_657_7E-3,
+                -2.701_407_400_297_996_4E-3,
+            ),
+            epoch: 57049.24229942721,
+        };
+        let one_iteration = Gauss::builder().newton_max_it(1).build_params().unwrap();
+        let enough_iterations = GaussParams::default();
+
+        assert_eq!(
+            correct_state(&triplet, &geometry, &one_iteration, &preliminary),
+            None
+        );
+        assert!(correct_state(&triplet, &geometry, &enough_iterations, &preliminary).is_some());
     }
 }

@@ -38,6 +38,12 @@ fn main() -> Result<(), OutfitError> {
     let path_data = "tests/data/test_data_traj_str.parquet";
     let lf = LazyFrame::scan_parquet(path_data.into(), Default::default())
         .expect("scan_parquet must succeed")
+        // The file stores RA and Dec in degrees; photom expects radians and
+        // converts nothing. The uncertainties are already in radians.
+        .with_columns([
+            (col("ra") * lit(std::f64::consts::PI / 180.0)).alias("ra"),
+            (col("dec") * lit(std::f64::consts::PI / 180.0)).alias("dec"),
+        ])
         .filter(col("traj_id").is_not_null())
         .filter(
             col("traj_id")

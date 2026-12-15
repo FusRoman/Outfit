@@ -574,7 +574,7 @@ pub(crate) mod test_obs_ext {
 
         assert_relative_eq!(
             rms,
-            153.84607281721313,
+            162.1787041219173,
             max_relative = REGRESSION_MAX_RELATIVE
         );
     }

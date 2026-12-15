@@ -32,6 +32,8 @@ mod correction;
 mod geometry;
 mod polynomial;
 mod preliminary;
+#[cfg(test)]
+mod proptests;
 
 use smallvec::SmallVec;
 
@@ -69,7 +71,9 @@ fn solve_root(
 /// Return
 /// ----------
 /// * Between 1 and `max_tested_solutions` solutions.
-/// * [`OutfitError::SingularDirectionMatrix`] if the lines of sight are
+/// * [`OutfitError::GaussPrelimOrbitFailed`] if an input is not finite or
+///   two epochs are equal,
+///   [`OutfitError::SingularDirectionMatrix`] if the lines of sight are
 ///   coplanar, [`OutfitError::PolynomialRootFindingFailed`] if the root
 ///   finder failed, [`OutfitError::GaussNoRootsFound`] if no root gives an
 ///   admissible solution.
@@ -180,6 +184,20 @@ mod tests {
     use crate::orbit_type::OrbitalElements;
     use crate::orbit_type::{keplerian_element::KeplerianElements, orbit_type_test::approx_equal};
 
+    /// Largest difference expected between an element of Outfit and the same
+    /// element of OrbFit, on the 2015 AB triplets of [`test_solve_orbit`].
+    ///
+    /// The correction step of Outfit spaces the positions by the intervals
+    /// between their emission epochs $t_i - \rho_i / c$; OrbFit uses the
+    /// intervals between the observation epochs. On these triplets the
+    /// topocentric distance grows from 0.42 to 0.57 AU, a light-time difference
+    /// of about 35 s per interval, which moves the elements by up to
+    /// 2.5e-4 (semi-major axis, argument of periapsis).
+    const ORBFIT_LIGHT_TIME_TOL: f64 = 5e-4;
+
+    /// Gauss orbits of three 2015 AB triplets: exact regression values of
+    /// Outfit, and agreement with OrbFit within the light-time difference
+    /// ([`ORBFIT_LIGHT_TIME_TOL`]).
     #[test]
     fn test_solve_orbit() {
         let tol = 1e-13;
@@ -213,9 +231,23 @@ mod tests {
 
         let solution = solve(&triplet, &params).unwrap();
 
-        // Expected orbit from OrbFit on the same observations; the two agree
-        // to about one ulp.
         let expected_orbit = OrbitalElements::Keplerian {
+            elements: KeplerianElements {
+                reference_epoch: 57049.22904591807,
+                semi_major_axis: 1.8012419204347099,
+                eccentricity: 0.2834734961260779,
+                inclination: 0.2025935592774132,
+                ascending_node_longitude: 0.008290835167354366,
+                periapsis_argument: 1.2445529098597279,
+                mean_anomaly: 0.4407602330740279,
+            },
+            uncertainty: None,
+            covariance: None,
+        };
+        assert!(approx_equal(solution.get_orbit(), &expected_orbit, tol));
+
+        // OrbFit on the same observations.
+        let expected_orbfit = OrbitalElements::Keplerian {
             elements: KeplerianElements {
                 reference_epoch: 57_049.229_045_244_22,
                 semi_major_axis: 1.8014943988486352,
@@ -228,7 +260,11 @@ mod tests {
             uncertainty: None,
             covariance: None,
         };
-        assert!(approx_equal(solution.get_orbit(), &expected_orbit, tol));
+        assert!(approx_equal(
+            solution.get_orbit(),
+            &expected_orbfit,
+            ORBFIT_LIGHT_TIME_TOL
+        ));
 
         let triplet = ObsTriplet {
             idx_obs: [[23, 24, 33]].into(),
@@ -247,13 +283,13 @@ mod tests {
 
         let expected_orbit = OrbitalElements::Keplerian {
             elements: KeplerianElements {
-                reference_epoch: 57049.22904525282,
-                semi_major_axis: 1.801490008178814,
-                eccentricity: 0.28350961635625993,
-                inclination: 0.20264261257939395,
-                ascending_node_longitude: 0.008105552171682476,
-                periapsis_argument: 1.244832121745955,
-                mean_anomaly: 0.4406444535028061,
+                reference_epoch: 57049.22904592706,
+                semi_major_axis: 1.8012373207597852,
+                eccentricity: 0.2834689155474771,
+                inclination: 0.20259443719029568,
+                ascending_node_longitude: 0.00827789661161597,
+                periapsis_argument: 1.2445896107330585,
+                mean_anomaly: 0.4407505224548243,
             },
             uncertainty: None,
             covariance: None,
@@ -292,7 +328,22 @@ mod tests {
 
         let solution = solve(&triplet, &params).unwrap();
 
-        // Expected orbit from OrbFit on the same observations.
+        let expected_orbit = OrbitalElements::Keplerian {
+            elements: KeplerianElements {
+                reference_epoch: 57049.22904628266,
+                semi_major_axis: 1.8010574100195096,
+                eccentricity: 0.2834303306717039,
+                inclination: 0.20256952047161975,
+                ascending_node_longitude: 0.008367083930175769,
+                periapsis_argument: 1.2444323227129763,
+                mean_anomaly: 0.4408432901431011,
+            },
+            uncertainty: None,
+            covariance: None,
+        };
+        assert!(approx_equal(solution.get_orbit(), &expected_orbit, tol));
+
+        // OrbFit on the same observations.
         let expected_orbfit = OrbitalElements::Keplerian {
             elements: KeplerianElements {
                 reference_epoch: 57_049.229_045_608_86,
@@ -306,6 +357,112 @@ mod tests {
             uncertainty: None,
             covariance: None,
         };
-        assert!(approx_equal(solution.get_orbit(), &expected_orbfit, tol));
+        assert!(approx_equal(
+            solution.get_orbit(),
+            &expected_orbfit,
+            ORBFIT_LIGHT_TIME_TOL
+        ));
+    }
+
+    use super::fixtures::{observers_2015ab, triplet_2015ab};
+
+    /// Triplets with repeated or non-finite inputs are rejected with a typed
+    /// error. Before the input checks, equal epochs made every polynomial
+    /// coefficient NaN and the Aberth initial guess looped forever.
+    #[test]
+    fn test_degenerate_triplets_give_typed_errors() {
+        let params = GaussParams::default();
+        let nominal = triplet_2015ab(observers_2015ab());
+
+        let mut degenerate = Vec::new();
+        for (first, second) in [(0, 1), (1, 2), (0, 2)] {
+            let mut triplet = nominal.clone();
+            triplet.time[first] = triplet.time[second];
+            degenerate.push(triplet);
+        }
+        let mut triplet = nominal.clone();
+        triplet.time = Vector3::repeat(nominal.time[1]);
+        degenerate.push(triplet);
+        for value in [f64::NAN, f64::INFINITY] {
+            let mut triplet = nominal.clone();
+            triplet.time[2] = value;
+            degenerate.push(triplet);
+            let mut triplet = nominal.clone();
+            triplet.ra[0] = value;
+            degenerate.push(triplet);
+            let mut triplet = nominal.clone();
+            triplet.dec[1] = value;
+            degenerate.push(triplet);
+            let mut triplet = nominal.clone();
+            triplet.observer_helio_position[(2, 1)] = value;
+            degenerate.push(triplet);
+        }
+
+        for triplet in &degenerate {
+            assert!(
+                matches!(
+                    solve_all(triplet, &params),
+                    Err(OutfitError::GaussPrelimOrbitFailed(_))
+                ),
+                "triplet {triplet:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_coplanar_lines_of_sight_are_rejected() {
+        let mut triplet = triplet_2015ab(observers_2015ab());
+        // Three lines of sight in the equatorial plane.
+        triplet.ra = Vector3::new(0.1, 0.2, 0.3);
+        triplet.dec = Vector3::zeros();
+
+        assert!(matches!(
+            solve_all(&triplet, &GaussParams::default()),
+            Err(OutfitError::SingularDirectionMatrix)
+        ));
+    }
+
+    #[test]
+    fn test_roots_outside_the_distance_bounds_are_skipped() {
+        let triplet = triplet_2015ab(observers_2015ab());
+        let mut params = GaussParams::default();
+        // The admissible root of 2015 AB is r2 ≈ 1.39 AU.
+        params.solver.r2_min_au = 1.5;
+
+        assert!(matches!(
+            solve_all(&triplet, &params),
+            Err(OutfitError::GaussNoRootsFound)
+        ));
+    }
+
+    #[test]
+    fn test_solve_falls_back_to_the_preliminary_orbit() {
+        let triplet = triplet_2015ab(observers_2015ab());
+        let mut params = GaussParams::default();
+
+        let corrected = solve(&triplet, &params).unwrap();
+        assert!(corrected.is_corrected());
+
+        // One iteration is not enough for the correction to converge.
+        params.solver.newton_max_it = 1;
+        let preliminary = solve(&triplet, &params).unwrap();
+        assert!(!preliminary.is_corrected());
+
+        // Both orbits describe the same object, at nearly the same epoch.
+        let (corrected, preliminary) = (
+            corrected.get_orbit().clone().into_keplerian().unwrap(),
+            preliminary.get_orbit().clone().into_keplerian().unwrap(),
+        );
+        assert!((corrected.semi_major_axis - preliminary.semi_major_axis).abs() < 0.05);
+        assert!((corrected.reference_epoch - preliminary.reference_epoch).abs() < 1e-3);
+    }
+
+    #[test]
+    fn test_solve_all_keeps_the_single_admissible_root() {
+        // 2015 AB has one admissible root out of three positive roots.
+        let triplet = triplet_2015ab(observers_2015ab());
+        let mut params = GaussParams::default();
+        params.solver.max_tested_solutions = 1;
+        assert_eq!(solve_all(&triplet, &params).unwrap().len(), 1);
     }
 }

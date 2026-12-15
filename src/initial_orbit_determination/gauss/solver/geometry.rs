@@ -42,12 +42,34 @@ impl GaussGeometry {
     ///
     /// Return
     /// ----------
-    /// * The geometry, or [`OutfitError::SingularDirectionMatrix`] if the three
-    ///   lines of sight are coplanar (numerically) and $S$ cannot be inverted.
+    /// * The geometry.
+    /// * [`OutfitError::GaussPrelimOrbitFailed`] if an input of the triplet is
+    ///   not finite or two epochs are equal (the method divides by the time
+    ///   intervals).
+    /// * [`OutfitError::SingularDirectionMatrix`] if the three lines of sight
+    ///   are coplanar (numerically) and $S$ cannot be inverted.
     pub fn new(triplet: &ObsTriplet) -> Result<Self, OutfitError> {
+        let all_finite = triplet.ra.iter().all(|value| value.is_finite())
+            && triplet.dec.iter().all(|value| value.is_finite())
+            && triplet.time.iter().all(|value| value.is_finite())
+            && triplet
+                .observer_helio_position
+                .iter()
+                .all(|value| value.is_finite());
+        if !all_finite {
+            return Err(OutfitError::GaussPrelimOrbitFailed(
+                "triplet has a non-finite angle, epoch or observer position".into(),
+            ));
+        }
+
         let scaled_dt_first = GAUSS_GRAV * (triplet.time[0] - triplet.time[1]);
         let scaled_dt_last = GAUSS_GRAV * (triplet.time[2] - triplet.time[1]);
         let scaled_span = scaled_dt_last - scaled_dt_first;
+        if scaled_dt_first == 0.0 || scaled_dt_last == 0.0 || scaled_span == 0.0 {
+            return Err(OutfitError::GaussPrelimOrbitFailed(
+                "triplet epochs must be pairwise distinct".into(),
+            ));
+        }
         let coplanarity_constant = Vector3::new(
             scaled_dt_last / scaled_span,
             -1.0,
@@ -115,6 +137,42 @@ fn line_of_sight_matrix(triplet: &ObsTriplet) -> Matrix3<f64> {
 mod tests {
     use super::*;
     use crate::initial_orbit_determination::gauss::solver::fixtures::triplet_2015ab;
+
+    #[test]
+    fn test_line_of_sight_columns_point_to_ra_dec() {
+        let mut triplet = triplet_2015ab(Matrix3::zeros());
+        triplet.ra = Vector3::new(0.0, std::f64::consts::FRAC_PI_2, 1.0);
+        triplet.dec = Vector3::new(0.0, 0.0, std::f64::consts::FRAC_PI_2);
+        let line_of_sight = line_of_sight_matrix(&triplet);
+
+        let expected = Matrix3::identity();
+        assert!((line_of_sight - expected).abs().max() < 1e-15);
+        for column in line_of_sight.column_iter() {
+            assert!((column.norm() - 1.0).abs() < 1e-15);
+        }
+    }
+
+    #[test]
+    fn test_coplanarity_coefficients() {
+        let geometry = GaussGeometry::new(&triplet_2015ab(Matrix3::zeros())).unwrap();
+
+        // a1 + a3 = 1: on a straight line at constant speed (no gravity),
+        // r2 is the time-weighted mean of r1 and r3.
+        let constant = geometry.coplanarity_constant;
+        assert!((constant[0] + constant[2] - 1.0).abs() < 1e-15);
+        assert!(constant[0] > 0.0 && constant[2] > 0.0);
+
+        for central_distance in [0.5, 1.0, 3.0] {
+            let c = geometry.coplanarity_coefficients(central_distance);
+            assert_eq!(c[1], -1.0);
+            let expected = constant + geometry.coplanarity_cubic / central_distance.powi(3);
+            assert!((c[0] - expected[0]).abs() < 1e-15);
+            assert!((c[2] - expected[2]).abs() < 1e-15);
+        }
+        // Far from the Sun, gravity vanishes and c tends to a.
+        let far = geometry.coplanarity_coefficients(1e6);
+        assert!((far - constant).abs().max() < 1e-15);
+    }
 
     #[test]
     fn test_gauss_prelim() {
