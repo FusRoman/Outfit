@@ -3,19 +3,21 @@ use photom::observation_dataset::observation::Observation;
 
 pub mod diff_cor;
 pub mod least_square;
+pub mod levenberg_marquardt;
 pub mod obs_dataset_api;
 pub mod obs_fit_data;
 pub mod outlier_rejection;
 pub mod single_iteration;
 
 pub use diff_cor::{
-    run_differential_correction, DifferentialCorrectionConfig, DifferentialCorrectionOutput,
-    DifferentialCorrectionStatus,
+    run_differential_correction, DifferentialCorrectionConfig, DifferentialCorrectionMethod,
+    DifferentialCorrectionOutput, DifferentialCorrectionStatus,
 };
 pub use least_square::{
     angular_diff, rescale_covariance, solve_weighted_least_squares, DifferentialCorrectionResult,
     ObservationEquation, OrbitalUncertainty,
 };
+pub use levenberg_marquardt::LevenbergMarquardtConfig;
 pub use obs_dataset_api::FitLSQ;
 pub use obs_fit_data::{ObsFitData, ObsSelection};
 pub use outlier_rejection::{update_observation_selection, OutlierRejectionConfig};

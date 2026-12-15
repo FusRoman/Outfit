@@ -1108,6 +1108,53 @@ impl ShortArc<'_> {
     }
 }
 
+/// Levenberg–Marquardt fallback on the short arc of 33803.
+///
+/// Without step control the Gauss–Newton correction stops on its first RMS
+/// jump (see `test_diff_cor_short_arc_step_control`). With the fallback the
+/// run still returns an orbit, marked as coming from Levenberg–Marquardt,
+/// converged, and as good as the Gauss–Newton one with step control: same
+/// RMS to 1 %, and a semi-major axis within its 1σ uncertainty.
+#[test]
+fn test_diff_cor_levenberg_marquardt_fallback() {
+    use outfit::{DifferentialCorrectionMethod, LevenbergMarquardtConfig};
+
+    with_short_arc(|arc| {
+        let with_fallback = DifferentialCorrectionConfig {
+            levenberg_marquardt: Some(LevenbergMarquardtConfig::default()),
+            ..without_step_control()
+        };
+        let rescued = arc
+            .correct(&with_fallback)
+            .expect("the fallback should recover the fit");
+        assert_eq!(
+            rescued.method,
+            DifferentialCorrectionMethod::LevenbergMarquardt
+        );
+        assert!(rescued.status.is_converged(), "status {:?}", rescued.status);
+        assert!(rescued.total_newton_iterations > 0);
+        assert_eq!(rescued.final_obs_fit_data.len(), arc.observations.len());
+        assert!(rescued.uncertainty.inversion_succeeded);
+
+        let reference = arc
+            .correct(&DifferentialCorrectionConfig::default())
+            .expect("the default correction converges");
+        let rms_ratio = rescued.normalised_rms / reference.normalised_rms;
+        assert!(
+            (rms_ratio - 1.0).abs() < 0.01,
+            "RMS {} vs Gauss–Newton {}",
+            rescued.normalised_rms,
+            reference.normalised_rms
+        );
+        let sigma_a = reference.uncertainty.covariance[(0, 0)].sqrt();
+        let delta_a = (rescued.elements.semi_major_axis - reference.elements.semi_major_axis).abs();
+        assert!(
+            delta_a < sigma_a,
+            "a differs by {delta_a} AU, more than its 1σ = {sigma_a} AU"
+        );
+    });
+}
+
 /// Load the short arc of 33803, run Gauss on it and hand it to `test`.
 fn with_short_arc<R>(test: impl FnOnce(&ShortArc<'_>) -> R) -> R {
     use outfit::differential_orbit_correction::ObsFitData;
@@ -1167,12 +1214,14 @@ fn with_short_arc<R>(test: impl FnOnce(&ShortArc<'_>) -> R) -> R {
     })
 }
 
-/// Configuration without step control: the first RMS jump ends the fit, as
-/// before `max_uphill_steps` and `max_step_halvings` existed.
+/// Configuration without step control nor Levenberg–Marquardt fallback: the
+/// first RMS jump ends the fit, as before `max_uphill_steps`,
+/// `max_step_halvings` and `levenberg_marquardt` existed.
 fn without_step_control() -> DifferentialCorrectionConfig {
     DifferentialCorrectionConfig {
         max_step_halvings: 0,
         max_uphill_steps: 0,
+        levenberg_marquardt: None,
         ..DifferentialCorrectionConfig::default()
     }
 }
@@ -1200,6 +1249,11 @@ fn test_diff_cor_short_arc_step_control() {
             .correct(&DifferentialCorrectionConfig::default())
             .expect("the default correction should converge");
         assert!(fitted.status.is_converged(), "status {:?}", fitted.status);
+        assert_eq!(
+            fitted.method,
+            outfit::DifferentialCorrectionMethod::GaussNewton,
+            "a Gauss–Newton fit that converges must not fall back"
+        );
         assert!(
             fitted.normalised_rms < 1.0,
             "normalised RMS {}",

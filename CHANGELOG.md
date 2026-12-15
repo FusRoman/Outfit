@@ -76,8 +76,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
   - Migration: a caller that wants the IOD orbit as a fallback keeps it
     (`FitIOD`, `PreparedDataset::fit`) and uses it when the correction
     returns `Err`.
-- **`DifferentialCorrectionOutput` has a new `status` field** (see *Added*);
-  a struct literal of this type must set it.
+- **`DifferentialCorrectionOutput` has new `status` and `method` fields**
+  (see *Added*); a struct literal of this type must set them.
+- **`DifferentialCorrectionConfig` has a new `levenberg_marquardt` field**
+  (see *Added*). A configuration written as a struct literal without
+  `..Default::default()` must set it; `None` keeps the previous behaviour.
 
 ### Added
 
@@ -91,6 +94,43 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
     `Converged` guarantees a converged least-squares solution.
   - `DifferentialCorrectionStatus::is_converged`; the type is re-exported at
     the crate root.
+
+- **Levenberg–Marquardt fallback of the differential correction**
+  - On arcs of a few nights the normal matrix is nearly singular (condition
+    numbers of 10¹³ and more). The full Gauss–Newton step then overshoots
+    along the poorly determined direction, even from a Gauss orbit that
+    already fits as well as the MPC one (RMS from 0.3 to several thousands
+    after one step). The step halving brings it back, but the next
+    iteration starts again from a full step, and the fit cycles until it
+    fails. The partial derivatives are not at fault: they agree with finite
+    differences to 10⁻⁴.
+  - When the Gauss–Newton correction fails with
+    `DifferentialCorrectionDiverged` or `BizarreOrbit`,
+    `run_differential_correction` now starts again from the initial orbit
+    with a Levenberg–Marquardt minimisation (MINPACK `lmder`, from the
+    `levenberg-marquardt` crate), followed by the same outlier-rejection
+    passes. The covariance, residuals and RMS are evaluated at its minimum.
+    If the fallback fails too, the Gauss–Newton error is returned.
+  - New module `differential_orbit_correction::levenberg_marquardt`; new
+    `LevenbergMarquardtConfig` (`ftol` 10⁻³, `xtol` 10⁻¹⁰, `patience` 100)
+    in `DifferentialCorrectionConfig::levenberg_marquardt`, enabled by
+    default; new `DifferentialCorrectionMethod` (`GaussNewton`,
+    `LevenbergMarquardt`) in `DifferentialCorrectionOutput::method`. For the
+    fallback, `total_newton_iterations` counts residual evaluations.
+  - Restarting the Gauss–Newton correction from the Levenberg–Marquardt
+    minimum was tried and fails in 189 of 191 cases: the minimum is final.
+  - A fit that the Gauss–Newton correction completes is unchanged bit for
+    bit. On the same ~2 300 MPC arcs as the step control below, the share of
+    corrections ending on an orbit compatible with the MPC orbit went from
+    2.0 % to 25.5 % (1-day arcs), 87.5 % to 95.8 % (3 days), 91.5 % to
+    96.8 % (7 days), 94.5 % to 94.9 % (14 days) and 90.9 % to 91.1 %
+    (30 days), without losing any; from 3 days on, every correction now
+    returns an orbit. The fallback took a median of 12 ms and 14 residual
+    evaluations.
+  - New tests: `test_diff_cor_levenberg_marquardt_fallback` (the fallback
+    recovers the short arc of 33803 without step control, to the same orbit
+    as the Gauss–Newton fit), and unit tests of the whitening of the
+    residuals.
 
 - **Layered IOD API**
   - `PreparedDataset`: prepare a dataset once (error model, batch

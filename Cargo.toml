@@ -33,6 +33,7 @@ hifitime = { version = "4.3", default-features = false, features = [
     "std",
 ] }
 nalgebra = { version = "0.34.2" }
+levenberg-marquardt = { version = "0.15.0", default-features = false }
 ordered-float = { version = "5.0.0", default-features = false }
 smallvec = { version = "1.14.0", default-features = false }
 thiserror = { version = "2.0.12", default-features = false }
