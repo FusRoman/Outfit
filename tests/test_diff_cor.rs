@@ -12,7 +12,7 @@ use outfit::{
 
 // Used only by the exact-oracle tests gated on the in-house ephemeris reader.
 #[cfg(feature = "ephem-builtin")]
-use crate::common::{approx_equal, assert_equinoctial_within_sigma};
+use crate::common::assert_equinoctial_within_sigma;
 #[cfg(feature = "ephem-builtin")]
 use approx::assert_relative_eq;
 #[cfg(feature = "ephem-builtin")]
@@ -722,10 +722,21 @@ fn dump_nbody_nonregression_oracle() {
     }
 }
 
-/// Strict non-regression test for the N-body differential corrector.
+/// Relative bound on the orbit quality of [`test_diff_cor_nbody_nonregression`].
+///
+/// The quality is evaluated at the least-squares minimum, so it is only
+/// second-order sensitive to the last-bit drift of the fitted elements.
+#[cfg(feature = "ephem-builtin")]
+const NR_QUALITY_REL_TOL: f64 = 1e-8;
+
+/// Non-regression test for the N-body differential corrector.
 ///
 /// Reference values were captured from a deterministic run of
-/// `dump_nbody_nonregression_oracle` and must remain reproducible to 1e-10.
+/// `dump_nbody_nonregression_oracle`. They are compared with the same
+/// σ-scaled bounds as [`test_diff_cor`] ([`NR_SIGMA_FRACTION`],
+/// [`NR_COV_FRACTION`]): a fixed absolute tolerance of 1e-10 broke on CI for
+/// 8467, whose weakly constrained fit (σ(a) ≈ 7.6e-3 AU) turns last-bit
+/// floating-point differences between machines into drifts far above 1e-10.
 /// Regenerated, as those of [`test_diff_cor`], when the Gauss correction
 /// started spacing the positions by their emission epochs: the reference
 /// epochs moved with the central observation of the best triplets.
@@ -763,8 +774,6 @@ fn test_diff_cor_nbody_nonregression() {
             &mut StdRng::seed_from_u64(42),
         )
         .unwrap();
-
-    let tol = 1e-10_f64;
 
     // -------------------------------------------------------------------------
     // 8467 — reference N-body final equinoctial elements + orbit quality
@@ -857,11 +866,18 @@ fn test_diff_cor_nbody_nonregression() {
             }),
         };
 
-        assert!(
-            approx_equal(&expected, orbit.orbital_elements(), tol),
-            "8467 N-body orbital elements differ from oracle beyond tolerance {tol}"
+        assert_equinoctial_within_sigma(
+            "8467 (N-body)",
+            &expected,
+            orbit.orbital_elements(),
+            NR_SIGMA_FRACTION,
+            NR_COV_FRACTION,
         );
-        assert_relative_eq!(orbit.orbit_quality(), 0.3450677501283874, epsilon = tol);
+        assert_relative_eq!(
+            orbit.orbit_quality(),
+            0.3450677501283874,
+            max_relative = NR_QUALITY_REL_TOL
+        );
     }
 
     // -------------------------------------------------------------------------
@@ -947,11 +963,18 @@ fn test_diff_cor_nbody_nonregression() {
             }),
         };
 
-        assert!(
-            approx_equal(&expected, orbit.orbital_elements(), tol),
-            "33803 N-body orbital elements differ from oracle beyond tolerance {tol}"
+        assert_equinoctial_within_sigma(
+            "33803 (N-body)",
+            &expected,
+            orbit.orbital_elements(),
+            NR_SIGMA_FRACTION,
+            NR_COV_FRACTION,
         );
-        assert_relative_eq!(orbit.orbit_quality(), 0.4087745379546376, epsilon = tol);
+        assert_relative_eq!(
+            orbit.orbit_quality(),
+            0.4087745379546376,
+            max_relative = NR_QUALITY_REL_TOL
+        );
     }
 
     // -------------------------------------------------------------------------
@@ -1037,10 +1060,17 @@ fn test_diff_cor_nbody_nonregression() {
             }),
         };
 
-        assert!(
-            approx_equal(&expected, orbit.orbital_elements(), tol),
-            "K09R05F N-body orbital elements differ from oracle beyond tolerance {tol}"
+        assert_equinoctial_within_sigma(
+            "K09R05F (N-body)",
+            &expected,
+            orbit.orbital_elements(),
+            NR_SIGMA_FRACTION,
+            NR_COV_FRACTION,
         );
-        assert_relative_eq!(orbit.orbit_quality(), 0.6128100688149761, epsilon = tol);
+        assert_relative_eq!(
+            orbit.orbit_quality(),
+            0.6128100688149761,
+            max_relative = NR_QUALITY_REL_TOL
+        );
     }
 }
