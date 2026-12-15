@@ -42,10 +42,11 @@ fn main() -> Result<(), OutfitError> {
     // Step 4 — Query Earth's heliocentric state.
     //
     // Unlike the Horizon backend, the built-in NAIF reader's DE440 kernel
-    // stores the Earth–Moon barycenter relative to the Solar System
-    // Barycenter; `earth_ephemeris` derives the Earth geocenter from it
-    // internally (using the Earth–Moon mass ratio), so the returned state
-    // is heliocentric like every other backend.
+    // stores each body relative to its own center (Earth–Moon barycenter
+    // relative to the Solar System Barycenter, Earth relative to the
+    // Earth–Moon barycenter, Sun relative to the Solar System Barycenter);
+    // `earth_ephemeris` chains these segments internally, so the returned
+    // state is the heliocentric geocenter like every other backend.
     let (earth_pos, earth_vel) =
         jpl_ephem.earth_ephemeris(&epoch, EphemerisFrame::Equatorial, true);
     let earth_vel = earth_vel.expect("velocity was requested");

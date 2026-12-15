@@ -146,6 +146,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ### Fixed
 
+- **Wrong Earth position with the built-in NAIF ephemeris backend**
+  - With a `naif:` source, `JPLEphem::earth_ephemeris` returned the
+    Earth–Moon barycenter relative to the Solar System Barycenter instead of
+    the Earth relative to the Sun. Every observer position was ~0.005 AU off
+    (Sun–barycenter offset, plus ~4 700 km Earth–barycenter offset), which
+    gave residuals of hundreds of arcseconds and made differential
+    corrections fail. The `horizon:` and ANISE backends were not affected.
+  - The NAIF branch now chains the kernel segments
+    (Earth–Moon barycenter / SSB + Earth / Earth–Moon barycenter − Sun / SSB)
+    and agrees with the Horizon backend to better than 1e-9 AU. The velocity
+    is now only returned when requested, as on the other backends.
 - **Gauss correction could return an orbit at epoch MJD 0**
   - When no iteration of the Gauss correction loop succeeded, the loop still
     returned a "corrected" state: the preliminary positions and velocity with
