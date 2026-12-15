@@ -29,8 +29,10 @@
 //! ## Points where the residuals cannot be computed
 //!
 //! MINPACK stops as soon as the residuals of a trial point cannot be
-//! computed. A trial orbit outside the physical limits, or one for which a
-//! propagation fails, is therefore given residuals [`PENALTY`] times larger
+//! computed. A trial orbit outside the physical limits, or one from which an
+//! observation cannot be predicted
+//! ([`OutfitError::ObservationPredictionFailed`]), is therefore given
+//! residuals [`PENALTY`] times larger
 //! than those of the starting point. MINPACK rejects any step that raises the
 //! residuals tenfold or more and shrinks its trust region tenfold, so such a
 //! point is never accepted, and the Jacobian is only requested at accepted
@@ -183,9 +185,6 @@ struct OrbitFitProblem<'a> {
     /// Observation equations at `elements`, or `None` if they could not be
     /// computed there (penalised point).
     equations: Option<Vec<ObservationEquation>>,
-    /// Active observations at the start; a point where fewer remain active
-    /// had failed propagations and is penalised.
-    active: usize,
     /// Each residual of a penalised point.
     penalty: f64,
     /// Residual evaluations so far.
@@ -205,7 +204,6 @@ impl<'a> OrbitFitProblem<'a> {
         initial: &EquinoctialElements,
     ) -> Result<Self, OutfitError> {
         let equations = Self::evaluate(context, obs_fit_data, initial)?;
-        let active = equations.iter().filter(|eq| eq.active).count();
         let norm = equations
             .iter()
             .filter(|eq| eq.active)
@@ -222,7 +220,6 @@ impl<'a> OrbitFitProblem<'a> {
             elements: initial.clone(),
             free: (0..6).filter(|&j| context.free_elements[j]).collect(),
             equations: Some(equations),
-            active,
             penalty: PENALTY * norm.max(1.0) / (num_residuals as f64).sqrt(),
             evaluations: 1,
         })
@@ -264,9 +261,7 @@ impl LeastSquaresProblem<f64, Dyn, Dyn> for OrbitFitProblem<'_> {
         self.equations = if self.elements.is_bizarre(self.context.orbital_limits) {
             None
         } else {
-            Self::evaluate(self.context, self.obs_fit_data, &self.elements)
-                .ok()
-                .filter(|eqs| eqs.iter().filter(|eq| eq.active).count() == self.active)
+            Self::evaluate(self.context, self.obs_fit_data, &self.elements).ok()
         };
     }
 

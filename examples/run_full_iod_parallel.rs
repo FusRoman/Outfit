@@ -61,6 +61,7 @@ fn outfit_error_label(err: &OutfitError) -> &'static str {
         #[cfg(feature = "ephem-anise")]
         OutfitError::AniseEphemerisError(_) => "AniseEphemerisError",
         OutfitError::NBodyPropagationFailed(_) => "NBodyPropagationFailed",
+        OutfitError::ObservationPredictionFailed { .. } => "ObservationPredictionFailed",
         OutfitError::DegenerateState(_) => "DegenerateState",
         OutfitError::NewtonRaphsonKeplerConvergence => "NewtonRaphsonKeplerConvergence",
         OutfitError::BrentDekkerKeplerConvergence => "BrettDekkerKeplerConvergence",

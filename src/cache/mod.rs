@@ -78,7 +78,13 @@ use crate::{
 /// - a per-observer body-fixed cache ([`BodyFixedObserverCache`]) holding the
 ///   time-independent Earth-fixed state of each observer.
 ///
-/// All positions are in the **ecliptic mean J2000** frame (AU / AU·day⁻¹).
+/// Frames and units:
+///
+/// - geocentric observer position and velocity: **ecliptic mean J2000**
+///   (AU, AU/day);
+/// - heliocentric observer position: **equatorial mean J2000** (AU), the
+///   frame of the line-of-sight unit vectors built from RA/Dec, with which
+///   Gauss IOD combines it directly.
 ///
 /// # Build
 ///
@@ -200,7 +206,10 @@ impl OutfitCache {
 
     /// Returns the precomputed heliocentric position of the observer at observation `idx`.
     ///
-    /// The position is in the **ecliptic mean J2000** frame, in **AU**.
+    /// The position is in the **equatorial mean J2000** frame, in **AU**
+    /// (unlike the geocentric accessors, which are ecliptic). Rotate it with
+    /// [`ROT_EQUMJ2000_TO_ECLMJ2000`](crate::constants::ROT_EQUMJ2000_TO_ECLMJ2000)
+    /// before combining it with ecliptic orbital states.
     ///
     /// # Panics
     ///

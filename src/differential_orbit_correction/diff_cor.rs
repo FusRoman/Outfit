@@ -799,7 +799,7 @@ fn gauss_newton(
         for _inner in 0..config.max_newton_iterations {
             total_newton_iterations += 1;
 
-            let iter_result = single_iteration(
+            let iter_result = match single_iteration(
                 observations,
                 &obs_fit_data,
                 &elements,
@@ -809,7 +809,30 @@ fn gauss_newton(
                 true,
                 &config.propagator,
                 perturber_ephem,
-            )?;
+            ) {
+                Ok(result) => result,
+                // The point reached by the last step cannot be evaluated: an
+                // observation cannot be predicted from it.  Reject it like a
+                // jump that did not pay off, and retreat along the step from
+                // the last accepted point.  At the starting point there is no
+                // step to retreat along.
+                Err(error @ OutfitError::ObservationPredictionFailed { .. }) => {
+                    let step = match probation.take() {
+                        Some(watch) => {
+                            prev_rms = watch.rms_before;
+                            Some(watch.step)
+                        }
+                        None => last_step.take(),
+                    };
+                    let Some(mut step) = step else {
+                        return Err(error);
+                    };
+                    elements = retreat(&mut step, config)?;
+                    last_step = Some(step);
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
 
             // ── Check inversion ──────────────────────────────────────────────
             if !iter_result.uncertainty.inversion_succeeded {
@@ -1132,6 +1155,46 @@ mod diff_cor_tests {
             result,
             Err(OutfitError::DifferentialCorrectionFailed(_))
         ));
+    }
+
+    /// A correction that starts from an orbit from which the observations
+    /// cannot be predicted has no step to retreat along: it returns
+    /// `ObservationPredictionFailed`, without falling back to
+    /// Levenberg–Marquardt (which could not evaluate that orbit either).
+    #[test]
+    fn test_unpredictable_starting_orbit_is_reported() {
+        let t0 = 59000.0;
+        // e ≈ 1.12: the N-body propagator rejects non-elliptical orbits.
+        let hyperbolic = EquinoctialElements {
+            eccentricity_sin_lon: 0.8,
+            eccentricity_cos_lon: 0.8,
+            ..circular_elements(t0)
+        };
+        let (obs_dataset, cache) = make_dataset_and_cache(t0, 10.0, 8);
+        let observations: Vec<_> = (0..8)
+            .map(|i| obs_dataset.get_observation(i as u64).unwrap().clone())
+            .collect();
+        let obs_fit_data: Vec<ObsFitData> = observations
+            .iter()
+            .map(|obs| ObsFitData::new(obs.equ_coord().ra_error, obs.equ_coord().dec_error))
+            .collect();
+        let config = DifferentialCorrectionConfig {
+            propagator: PropagatorKind::NBody(crate::propagator::NBodyConfig::default()),
+            ..Default::default()
+        };
+
+        let result = run_differential_correction(
+            &observations,
+            &obs_fit_data,
+            &hyperbolic,
+            &cache,
+            &JPL_EPHEM_HORIZON,
+            &config,
+        );
+        assert!(
+            matches!(result, Err(OutfitError::ObservationPredictionFailed { .. })),
+            "expected ObservationPredictionFailed, got {result:?}"
+        );
     }
 
     /// `total_newton_iterations` must be ≥ 1.

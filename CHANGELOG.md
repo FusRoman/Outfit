@@ -81,6 +81,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - **`DifferentialCorrectionConfig` has a new `levenberg_marquardt` field**
   (see *Added*). A configuration written as a struct literal without
   `..Default::default()` must set it; `None` keeps the previous behaviour.
+- **New `OutfitError::ObservationPredictionFailed { mjd_tt, cause }`
+  variant** (see *Fixed*). `OutfitError` is not `#[non_exhaustive]`: an
+  exhaustive `match` on it needs a new arm.
 
 ### Added
 
@@ -247,6 +250,36 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
     elements, replacing six copies of the solver configuration.
 
 ### Fixed
+
+- **The differential correction no longer drops observations it cannot
+  predict**
+  - When the propagation to an active observation failed (N-body integrator
+    error, light-time iteration not converging…), `single_iteration`
+    printed "Observation skipped" on stderr and went on without it. The
+    normal equations, the RMS and the covariance were then computed on
+    fewer observations than reported as active, and two iterations could
+    be compared on different sets of observations: an orbit could look
+    better only because it lost its worst residuals.
+  - `single_iteration` now returns
+    `OutfitError::ObservationPredictionFailed { mjd_tt, cause }` for the
+    first active observation it cannot predict.
+  - In the Gauss–Newton loop this error at a trial point is handled like a
+    rejected jump: the step is halved from the last accepted point (same
+    `max_step_halvings` budget). At the starting orbit there is nothing to
+    go back to, and the error is returned to the caller.
+  - The Levenberg–Marquardt fallback treats such a trial point like an
+    unevaluable one (penalised residuals, so MINPACK shrinks its step).
+  - A fit where every observation is predicted is unchanged bit for bit;
+    all oracles are unchanged. New tests
+    `test_unpredictable_observation_fails_the_iteration` and
+    `test_unpredictable_starting_orbit_is_reported`.
+
+- **Wrong frame in the documentation of the observer cache**
+  - `OutfitCache::get_helio_position`, `ObserverHeliocentricPosition`,
+    `ObserverHeliocentricVelocity` and the `helio_*` fields of
+    `ObserverCentricCache` were documented in ecliptic mean J2000. They are in
+    **equatorial** mean J2000 (the geocentric vectors are ecliptic). Only the
+    documentation changes: the code already used them as equatorial.
 
 - **Wrong Earth position with the built-in NAIF ephemeris backend**
   - With a `naif:` source, `JPLEphem::earth_ephemeris` returned the
