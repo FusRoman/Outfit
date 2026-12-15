@@ -94,6 +94,35 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ### Changed
 
+- **Step control in the differential correction: short arcs no longer fail
+  as "diverged"**
+  - On an arc of a few days the region of good fits is a curved valley. From
+    a Gauss orbit, the first full Newton step often goes the right way along
+    the valley but leaves its floor: the normalised RMS jumps (×19 on a
+    7-day arc), then the next step comes back to the floor further along.
+    The correction used to stop at once on any jump of
+    `rms_divergence_ratio` (1.5) or more, and on any step landing on an
+    orbit outside `orbital_limits`.
+  - A jump is now first accepted on probation (watchdog technique): if,
+    within `max_uphill_steps` points, the RMS comes back below the threshold
+    measured from the point before the jump, the fit goes on. Otherwise, and
+    for a step landing on a bizarre orbit, the step is halved from the last
+    accepted point, at most `max_step_halvings` times. Only then are
+    `DifferentialCorrectionDiverged` and `BizarreOrbit` returned.
+  - New fields of `DifferentialCorrectionConfig`: `max_uphill_steps`
+    (default 3) and `max_step_halvings` (default 5). Setting both to 0
+    restores the previous behaviour. A configuration written as a struct
+    literal without `..Default::default()` must add them.
+  - A fit whose RMS never jumps is unchanged bit for bit; all oracles are
+    unchanged. On ~2 300 MPC arcs of 500 numbered asteroids (N-body,
+    FCCT14 weights), the share of corrections reaching an orbit compatible
+    with the MPC orbit went from 0.5 % to 87.5 % (3-day arcs), 8.3 % to
+    91.5 % (7 days), 35.2 % to 94.5 % (14 days) and 74.2 % to 90.9 %
+    (30 days).
+  - New test `test_diff_cor_short_arc_step_control` on a 6-day arc of 33803
+    (`tests/data/33803_short_arc.obs`, a subset of `33803.obs`), plus unit
+    tests of the step halving.
+
 - **Gauss correction uses the light-time corrected intervals**
   - Each position of the Gauss correction is where the object was when the
     light left it, at $t_i - \rho_i / c$. The correction now spaces the

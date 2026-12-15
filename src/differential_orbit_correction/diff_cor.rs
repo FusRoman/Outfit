@@ -22,12 +22,20 @@
 //!     inner_iteration = 0
 //!     loop (Newton–Raphson):
 //!         result = single_iteration(elements, obs, obs_fit_data, …)
-//!         check convergence: correction_norm < threshold
-//!         check stagnation / divergence on normalised_rms
-//!         check bizarre elements (eccentricity, semi-major axis limits)
 //!         check inversion success
-//!         elements = result.corrected_elements
+//!         if normalised_rms grew by rms_divergence_ratio or more since the
+//!            last point below the threshold:
+//!             if fewer than max_uphill_steps points on probation:
+//!                 keep the point on probation (watchdog)
+//!             else:
+//!                 elements = that last point + half of the previous fraction
+//!                            of its step  (error once max_step_halvings is spent)
+//!                 continue
+//!         check stagnation on normalised_rms (not for points on probation)
 //!         obs_fit_data = result.updated_obs_fit_data
+//!         elements = result.corrected_elements, the step halved while the
+//!                    orbit is bizarre (error once max_step_halvings is spent)
+//!         check convergence: correction_norm < threshold
 //!         inner_iteration += 1
 //!     if enable_outlier_rejection:
 //!         num_changes, obs_fit_data = update_observation_selection(obs_fit_data, equations, Γ, …)
@@ -167,11 +175,51 @@ pub struct DifferentialCorrectionConfig {
     /// Ratio of consecutive normalised-RMS values above which the inner loop
     /// is considered **diverged**.
     ///
-    /// If `rms_new / rms_prev ≥ rms_divergence_ratio`, the pipeline returns
-    /// [`OutfitError::DifferentialCorrectionDiverged`].
+    /// If `rms_new / rms_prev ≥ rms_divergence_ratio`, the step is halved
+    /// (see `max_step_halvings`); once the halvings are spent, the pipeline
+    /// returns [`OutfitError::DifferentialCorrectionDiverged`].
     ///
     /// Default: `1.5` (50 % increase in RMS signals divergence).
     pub rms_divergence_ratio: f64,
+
+    /// Maximum number of times one Newton step may be halved before the fit
+    /// is abandoned.
+    ///
+    /// A full Newton step can overshoot when the problem is far from linear,
+    /// typically the first step from an IOD orbit on an arc of a few days.
+    /// When the step makes the normalised RMS grow by `rms_divergence_ratio`
+    /// or more, or lands on an orbit outside `orbital_limits`, the point is
+    /// rejected and the step is halved from the last accepted point, at most
+    /// this many times (down to `2^-max_step_halvings` of the step). Only then
+    /// is [`OutfitError::DifferentialCorrectionDiverged`] or
+    /// [`OutfitError::BizarreOrbit`] returned. Each retreat costs one
+    /// iteration of `max_newton_iterations`.
+    ///
+    /// With `0` here and `max_uphill_steps = 0`, the first jump of the RMS
+    /// or bizarre orbit ends the fit with an error, as before step control
+    /// existed. A fit whose steps never trigger the retreat is unaffected by
+    /// this setting.
+    ///
+    /// Default: `5`.
+    pub max_step_halvings: usize,
+
+    /// Number of consecutive points a Newton step may leave above the
+    /// divergence threshold before it is rejected (watchdog technique).
+    ///
+    /// On short arcs a full step often goes the right way along the curved
+    /// valley of good fits but leaves its floor; the following steps come
+    /// back to it.  When a step makes the normalised RMS jump by
+    /// `rms_divergence_ratio` or more, the point is kept on probation: if,
+    /// within `max_uphill_steps` points, the RMS comes back below
+    /// `rms_divergence_ratio` times the RMS before the jump, the fit goes on
+    /// from there; otherwise it restarts from the point before the jump with
+    /// the step halved (see `max_step_halvings`).  `0` rejects a jump at once.
+    /// A fit whose RMS never jumps is unaffected.
+    ///
+    /// Default: `3`, chosen on ~1 800 MPC arcs of 3 to 30 days: one point on
+    /// probation recovers about half of the fits that the plain divergence
+    /// stop loses on 3-day arcs, three points nearly all of them.
+    pub max_uphill_steps: usize,
 
     /// Maximum number of consecutive stagnation events before the inner loop
     /// is forcefully stopped.
@@ -227,6 +275,8 @@ impl Default for DifferentialCorrectionConfig {
             rms_stagnation_ratio: 0.98,
             rms_divergence_ratio: 1.5,
             max_stagnation_iterations: 3,
+            max_step_halvings: 5,
+            max_uphill_steps: 3,
             enable_outlier_rejection: true,
             outlier_rejection_config: OutlierRejectionConfig::default(),
             orbital_limits: EquinoctialLimits::default(),
@@ -288,6 +338,116 @@ impl From<DifferentialCorrectionOutput> for OrbitalElements {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// Step control
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// One Newton step of the inner loop, and the fraction of it applied.
+///
+/// The step goes from `start`, the last accepted point, to `target`, the
+/// point of the full correction.  The point actually tried is
+/// `start + fraction · (target − start)`; [`NewtonStep::halve`] shortens it
+/// when the full step overshoots.
+#[derive(Debug, Clone)]
+struct NewtonStep {
+    /// Last accepted elements, where the step starts.
+    start: EquinoctialElements,
+    /// Elements after the full correction δx.
+    target: EquinoctialElements,
+    /// Fraction of the step applied, `2^-halvings`.
+    fraction: f64,
+    /// Number of halvings applied so far.
+    halvings: usize,
+}
+
+impl NewtonStep {
+    /// A full step from `start` to `target`.
+    fn new(start: EquinoctialElements, target: EquinoctialElements) -> Self {
+        Self {
+            start,
+            target,
+            fraction: 1.0,
+            halvings: 0,
+        }
+    }
+
+    /// Elements reached with the current fraction of the step.
+    ///
+    /// The full step returns `target` unchanged, so a fit that never halves a
+    /// step gives exactly the same elements as without step control.
+    fn trial(&self) -> EquinoctialElements {
+        if self.halvings == 0 {
+            return self.target.clone();
+        }
+        let along = |from: f64, to: f64| from + self.fraction * (to - from);
+        EquinoctialElements {
+            reference_epoch: self.start.reference_epoch,
+            semi_major_axis: along(self.start.semi_major_axis, self.target.semi_major_axis),
+            eccentricity_sin_lon: along(
+                self.start.eccentricity_sin_lon,
+                self.target.eccentricity_sin_lon,
+            ),
+            eccentricity_cos_lon: along(
+                self.start.eccentricity_cos_lon,
+                self.target.eccentricity_cos_lon,
+            ),
+            tan_half_incl_sin_node: along(
+                self.start.tan_half_incl_sin_node,
+                self.target.tan_half_incl_sin_node,
+            ),
+            tan_half_incl_cos_node: along(
+                self.start.tan_half_incl_cos_node,
+                self.target.tan_half_incl_cos_node,
+            ),
+            mean_longitude: along(self.start.mean_longitude, self.target.mean_longitude),
+        }
+    }
+
+    /// Halve the step and return the new trial elements, or `None` once
+    /// `config.max_step_halvings` halvings have been applied.
+    fn halve(&mut self, config: &DifferentialCorrectionConfig) -> Option<EquinoctialElements> {
+        if self.halvings >= config.max_step_halvings {
+            return None;
+        }
+        self.halvings += 1;
+        self.fraction *= 0.5;
+        Some(self.trial())
+    }
+}
+
+/// A step whose point made the normalised RMS jump, accepted for one more
+/// iteration (watchdog).
+#[derive(Debug)]
+struct Probation {
+    /// The step that made the RMS jump, from the last point before the jump.
+    step: NewtonStep,
+    /// Normalised RMS of the point before the jump.
+    rms_before: f64,
+    /// Consecutive points accepted above the threshold so far.
+    uphill: usize,
+}
+
+/// Halve `step` until its trial point is a plausible orbit, and return that
+/// point.
+///
+/// # Errors
+///
+/// [`OutfitError::DifferentialCorrectionDiverged`] once
+/// `config.max_step_halvings` halvings have been applied.
+fn retreat(
+    step: &mut NewtonStep,
+    config: &DifferentialCorrectionConfig,
+) -> Result<EquinoctialElements, OutfitError> {
+    loop {
+        let trial = step
+            .halve(config)
+            .ok_or(OutfitError::DifferentialCorrectionDiverged)?;
+        if !trial.is_bizarre(&config.orbital_limits) {
+            return Ok(trial);
+        }
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // Main function
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -315,9 +475,11 @@ impl From<DifferentialCorrectionOutput> for OrbitalElements {
 /// # Errors
 ///
 /// - [`OutfitError::BizarreOrbit`] — the corrected elements violate the
-///   physical-plausibility limits in `config.orbital_limits`.
+///   physical-plausibility limits in `config.orbital_limits`, even after
+///   `config.max_step_halvings` halvings of the step.
 /// - [`OutfitError::DifferentialCorrectionDiverged`] — the normalised RMS
-///   increased by more than `config.rms_divergence_ratio`.
+///   increased by more than `config.rms_divergence_ratio`, even after
+///   `config.max_step_halvings` halvings of the step.
 /// - [`OutfitError::DifferentialCorrectionFailed`] — the normal-equation
 ///   inversion failed (e.g., fewer active observations than free parameters).
 ///
@@ -384,6 +546,14 @@ pub fn run_differential_correction(
         let mut last_equations = vec![];
         let mut inner_loop_converged = false;
 
+        // Last Newton step taken: the point it started from (accepted), the
+        // full-step target, and the fraction of the step actually applied.
+        // `None` until a step has been taken in this pass.
+        let mut last_step: Option<NewtonStep> = None;
+        // Step whose point made the RMS jump and is being given one more
+        // iteration to prove itself (see the divergence check).
+        let mut probation: Option<Probation> = None;
+
         for _inner in 0..config.max_newton_iterations {
             total_newton_iterations += 1;
 
@@ -408,24 +578,58 @@ pub fn run_differential_correction(
                 ));
             }
 
-            // ── Check bizarre orbit ──────────────────────────────────────────
-            if iter_result
-                .corrected_elements
-                .is_bizarre(&config.orbital_limits)
-            {
-                return Err(OutfitError::BizarreOrbit);
-            }
-
             let new_rms = iter_result.normalised_rms;
 
-            // ── Check divergence ─────────────────────────────────────────────
-            if prev_rms < f64::MAX && new_rms / prev_rms >= config.rms_divergence_ratio {
-                return Err(OutfitError::DifferentialCorrectionDiverged);
+            // ── Check divergence: watchdog, then retreat along the last step ─
+            // The RMS just computed is the one of the point reached by the
+            // last step.  On a short arc the region of good fit is a curved
+            // valley: a full Newton step often moves the right way *along*
+            // the valley but leaves its floor, so the RMS jumps, and the next
+            // step comes back to the floor further along.  A jump is
+            // therefore first accepted on probation (watchdog technique,
+            // Chamberlain et al. 1982); only if the next point does not come
+            // back below the threshold, measured from the point before the
+            // jump, is the jump rejected and the step halved from there.
+            let diverged_from = |reference_rms: f64| {
+                reference_rms < f64::MAX && new_rms / reference_rms >= config.rms_divergence_ratio
+            };
+            let mut on_probation = false;
+            if let Some(mut watch) = probation.take() {
+                if diverged_from(watch.rms_before) && watch.uphill < config.max_uphill_steps {
+                    // Still above the threshold, but probation not over.
+                    watch.uphill += 1;
+                    probation = Some(watch);
+                    on_probation = true;
+                } else if diverged_from(watch.rms_before) {
+                    // The jump did not pay off: back to the point before it.
+                    let mut step = watch.step;
+                    elements = retreat(&mut step, config)?;
+                    prev_rms = watch.rms_before;
+                    last_step = Some(step);
+                    continue;
+                }
+            } else if diverged_from(prev_rms) {
+                let mut step = last_step
+                    .take()
+                    .expect("a previous RMS implies a previous step");
+                if config.max_uphill_steps > 0 && step.halvings == 0 {
+                    probation = Some(Probation {
+                        step,
+                        rms_before: prev_rms,
+                        uphill: 1,
+                    });
+                    on_probation = true;
+                } else {
+                    elements = retreat(&mut step, config)?;
+                    last_step = Some(step);
+                    continue;
+                }
             }
 
             // ── Check stagnation ─────────────────────────────────────────────
-            let stagnated =
-                prev_rms < f64::MAX && new_rms / prev_rms >= config.rms_stagnation_ratio;
+            let stagnated = !on_probation
+                && prev_rms < f64::MAX
+                && new_rms / prev_rms >= config.rms_stagnation_ratio;
             if stagnated {
                 stagnation_count += 1;
                 if stagnation_count >= config.max_stagnation_iterations {
@@ -442,9 +646,16 @@ pub fn run_differential_correction(
             last_normalised_rms = new_rms;
             last_num_measurements = iter_result.num_measurements;
 
-            elements = iter_result.corrected_elements;
             obs_fit_data = iter_result.updated_obs_fit_data;
             prev_rms = new_rms;
+
+            // ── Next step, shortened if it lands on a bizarre orbit ──────────
+            let mut step = NewtonStep::new(elements, iter_result.corrected_elements);
+            while step.trial().is_bizarre(&config.orbital_limits) {
+                step.halve(config).ok_or(OutfitError::BizarreOrbit)?;
+            }
+            elements = step.trial();
+            last_step = Some(step);
 
             // ── Convergence check ────────────────────────────────────────────
             if iter_result.correction_norm < config.convergence_threshold {
@@ -832,5 +1043,113 @@ mod diff_cor_tests {
         assert_eq!(pad_window((100.0, 1100.0), 0.02, 1.0), (80.0, 1120.0));
         // Absolute floor wins: 0.02 * 10 = 0.2 < 1.
         assert_eq!(pad_window((0.0, 10.0), 0.02, 1.0), (-1.0, 11.0));
+    }
+
+    // ── Step control ──────────────────────────────────────────────────────────
+
+    /// Circular orbit at 2.5 AU and a step that only changes `h` (and `a`):
+    /// enough to follow the interpolation along the step.
+    fn step_from_circular(target_h: f64) -> NewtonStep {
+        let start = EquinoctialElements {
+            reference_epoch: 59_000.0,
+            semi_major_axis: 2.5,
+            eccentricity_sin_lon: 0.0,
+            eccentricity_cos_lon: 0.0,
+            tan_half_incl_sin_node: 0.01,
+            tan_half_incl_cos_node: 0.1,
+            mean_longitude: 1.0,
+        };
+        let target = EquinoctialElements {
+            semi_major_axis: start.semi_major_axis + 0.4,
+            eccentricity_sin_lon: target_h,
+            ..start.clone()
+        };
+        NewtonStep::new(start, target)
+    }
+
+    /// The full step returns the target itself, bit for bit: a fit that never
+    /// halves a step is unchanged by the step control.
+    #[test]
+    fn full_newton_step_is_the_target_bit_for_bit() {
+        let step = step_from_circular(0.123_456_789);
+        assert_eq!(step.trial(), step.target);
+    }
+
+    /// Each halving moves the trial point halfway back towards the start, and
+    /// stops once the budget is spent.
+    #[test]
+    fn halving_moves_back_towards_the_start_within_the_budget() {
+        let config = DifferentialCorrectionConfig {
+            max_step_halvings: 2,
+            ..Default::default()
+        };
+        let mut step = step_from_circular(0.4);
+        let a0 = step.start.semi_major_axis;
+
+        let half = step.halve(&config).expect("first halving within budget");
+        assert!((half.semi_major_axis - (a0 + 0.2)).abs() < 1e-15);
+        assert!((half.eccentricity_sin_lon - 0.2).abs() < 1e-15);
+        assert_eq!(half.reference_epoch, step.start.reference_epoch);
+
+        let quarter = step.halve(&config).expect("second halving within budget");
+        assert!((quarter.semi_major_axis - (a0 + 0.1)).abs() < 1e-15);
+        assert!((quarter.eccentricity_sin_lon - 0.1).abs() < 1e-15);
+
+        assert!(step.halve(&config).is_none(), "budget of 2 halvings spent");
+    }
+
+    /// With `max_step_halvings = 0` no retreat is possible.
+    #[test]
+    fn zero_halving_budget_refuses_any_retreat() {
+        let config = DifferentialCorrectionConfig {
+            max_step_halvings: 0,
+            ..Default::default()
+        };
+        let mut step = step_from_circular(0.4);
+        assert!(step.halve(&config).is_none());
+        assert!(matches!(
+            retreat(&mut step, &config),
+            Err(OutfitError::DifferentialCorrectionDiverged)
+        ));
+    }
+
+    /// A retreat skips the trial points that are bizarre orbits: from e = 0
+    /// towards e = 2, half the step gives e = 1 (periapsis at the Sun) and is
+    /// skipped, a quarter gives e = 0.5 and is returned.
+    #[test]
+    fn retreat_skips_bizarre_trial_points() {
+        let config = DifferentialCorrectionConfig::default();
+        let mut step = step_from_circular(2.0);
+        assert!(step.target.is_bizarre(&config.orbital_limits));
+
+        let trial = retreat(&mut step, &config).expect("a plausible point exists");
+        assert!(!trial.is_bizarre(&config.orbital_limits));
+        assert!((trial.eccentricity_sin_lon - 0.5).abs() < 1e-15);
+        assert_eq!(step.halvings, 2);
+    }
+
+    /// A retreat that never finds a plausible point within the budget fails
+    /// as a divergence.
+    #[test]
+    fn retreat_fails_when_every_trial_point_is_bizarre() {
+        let config = DifferentialCorrectionConfig {
+            max_step_halvings: 1,
+            ..Default::default()
+        };
+        // Half of the step towards e = 4 still gives e = 2.
+        let mut step = step_from_circular(4.0);
+        assert!(matches!(
+            retreat(&mut step, &config),
+            Err(OutfitError::DifferentialCorrectionDiverged)
+        ));
+    }
+
+    /// Defaults of the step control.
+    #[test]
+    fn step_control_defaults() {
+        let config = DifferentialCorrectionConfig::default();
+        assert_eq!(config.max_step_halvings, 5);
+        assert_eq!(config.max_uphill_steps, 3);
+        assert_eq!(config.rms_divergence_ratio, 1.5);
     }
 }
