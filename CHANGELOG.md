@@ -163,6 +163,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ### Changed
 
+- **Fewer heap allocations in the Gauss IOD hot path**
+  - `velocity_correction_with_guess` and `to_equinoctial_for_ephemeris` built
+    their error (`VelocityCorrectionError(String)`, `InvalidConversion`) with
+    `ok_or`, so a `String` was allocated and freed on every call, even on
+    success. They now use `ok_or_else`. `HorizonRecord::interpolate` keeps its
+    three Chebyshev bases in a `SmallVec<[f64; 32]>`, on the stack for DE
+    files (DE440: at most 14 coefficients).
+  - On 10 000 synthetic LSST seeds of 2-3 tracklets (default settings),
+    allocation calls went from 70.1 M to 3.1 M (about 7 000 to 310 per seed,
+    the rest mostly from loading) and the sequential time from 2 591 to about
+    2 500 µs per seed (-3 to -4 %). Results are bit-for-bit identical (same
+    CSV for the 10 000 seeds). No API change.
+
 - **Step control in the differential correction: short arcs no longer fail
   as "diverged"**
   - On an arc of a few days the region of good fits is a curved valley. From

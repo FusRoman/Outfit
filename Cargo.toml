@@ -102,6 +102,10 @@ required-features = ["parallel"]
 name = "propagate_universal"
 harness = false
 
+[[bench]]
+name = "gauss_iod"
+harness = false
+
 [profile.dev]
 debug = false
 
