@@ -158,20 +158,31 @@ impl TripletSelection {
 /// times with Gaussian noise added to RA/DEC (see
 /// [`ObsTriplet::realizations_iter`](crate::initial_orbit_determination::common::triplets::ObsTriplet::realizations_iter)).
 ///
+/// The measured triplets are all tried first. If the best of them already
+/// scores an RMS below `skip_noise_below_rms`, the noisy copies are skipped:
+/// most trajectories get a good orbit without noise, and the noise only
+/// helps the difficult ones.
+///
 /// Fields
 /// -----------------
 /// * `n_noise_realizations` – Number of noisy copies per triplet. More copies
 ///   make the search more robust and slower. Default: `20`.
 /// * `noise_scale` – Factor applied to the astrometric uncertainties when
 ///   drawing the noise (`1.0` = nominal). Default: `1.0`.
+/// * `skip_noise_below_rms` – Normalized RMS (see
+///   [`score_orbit`](crate::initial_orbit_determination::common::scoring::score_orbit))
+///   below which the best measured-triplet orbit is kept without trying the
+///   noisy copies. `0` always tries them. Default: `1.0`.
 ///
 /// Validation
 /// -----------------
 /// * `noise_scale ≥ 0`.
+/// * `skip_noise_below_rms ≥ 0`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MonteCarlo {
     pub n_noise_realizations: usize,
     pub noise_scale: f64,
+    pub skip_noise_below_rms: f64,
 }
 
 impl Default for MonteCarlo {
@@ -179,6 +190,7 @@ impl Default for MonteCarlo {
         Self {
             n_noise_realizations: 20,
             noise_scale: 1.0,
+            skip_noise_below_rms: 1.0,
         }
     }
 }
@@ -188,6 +200,9 @@ impl MonteCarlo {
     pub fn validate(&self) -> Result<(), OutfitError> {
         if !ge0(self.noise_scale) {
             return Err(invalid("noise_scale must be non-negative"));
+        }
+        if !ge0(self.skip_noise_below_rms) {
+            return Err(invalid("skip_noise_below_rms must be non-negative"));
         }
         Ok(())
     }

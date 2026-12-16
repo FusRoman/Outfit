@@ -24,8 +24,10 @@
 //! 2. **Triplet selection**: candidate sets of three observations, ranked by
 //!    spacing ([`TripletSelection`](common::params::TripletSelection),
 //!    [`generate_triplets`](common::triplets::generate_triplets)).
-//! 3. **Monte Carlo noise**: each triplet is followed by noisy copies drawn
-//!    from the astrometric uncertainties
+//! 3. **Monte Carlo noise**: once the measured triplets are solved, each
+//!    triplet gets noisy copies drawn from the astrometric uncertainties,
+//!    unless the best measured orbit already scores below
+//!    `skip_noise_below_rms`
 //!    ([`MonteCarlo`](common::params::MonteCarlo),
 //!    [`ObsTriplet::realizations_iter`](common::triplets::ObsTriplet::realizations_iter)).
 //! 4. **Solving**: the method computes an orbit for each realization; Gauss

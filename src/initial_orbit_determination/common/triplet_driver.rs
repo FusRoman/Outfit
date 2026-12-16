@@ -6,13 +6,14 @@
 //!
 //! 1. select the best-ranked triplets of the trajectory
 //!    ([`generate_triplets`]);
-//! 2. for each triplet, solve the measured triplet and then
-//!    `n_noise_realizations` noisy copies of it
-//!    ([`ObsTriplet::realizations_iter`]);
-//! 3. score every solution on the observations around its triplet
+//! 2. solve every measured triplet;
+//! 3. unless the best of them already scores below
+//!    [`MonteCarlo::skip_noise_below_rms`], solve `n_noise_realizations`
+//!    noisy copies of each triplet ([`ObsTriplet::realizations_iter`]);
+//! 4. score every solution on the observations around its triplet
 //!    ([`score_orbit`]), skipping a candidate as soon as it cannot beat the
 //!    best score so far;
-//! 4. return the solution with the lowest score.
+//! 5. return the solution with the lowest score.
 
 use photom::observation_dataset::observation::Observation;
 use rand::Rng;
@@ -103,92 +104,136 @@ pub fn estimate_best_orbit_over_triplets<M: TripletIODMethod + ?Sized>(
         });
     }
 
-    // +∞ avoids an Option in the hot path.
-    let mut best_rms = f64::INFINITY;
-    let mut best_solution: Option<M::Solution> = None;
+    let mut search = BestCandidate::<M>::new();
 
-    // Last failure, reported if no candidate succeeds.
-    let mut last_error: Option<OutfitError> = None;
+    // Pass 1: every measured triplet. It draws no noise.
+    for triplet in &triplets {
+        search.try_candidate(method, observations, ctx, window, triplet);
+    }
 
-    let mut n_attempts: usize = 0;
-
-    for triplet in triplets {
-        let (error_ra, error_dec) = extract_errors(observations, triplet.idx_obs);
-
-        // The measured triplet first, then its noisy copies.
-        for realization in triplet.realizations_iter(
-            &error_ra,
-            &error_dec,
-            monte_carlo.n_noise_realizations,
-            monte_carlo.noise_scale,
-            rng,
-        ) {
-            n_attempts += 1;
-
-            let solution = match method.solve_triplet(&realization) {
-                Ok(solution) => solution,
-                Err(e) => {
-                    last_error = Some(e);
-                    continue;
-                }
-            };
-
-            // A candidate without an equinoctial form (parabolic orbit, …)
-            // cannot be scored: skip it, like a failed solve.
-            let equinoctial_elements = match M::orbit_of(&solution)
-                .to_equinoctial()
-                .map(|orbit| orbit.as_equinoctial())
+    // Pass 2: the noisy copies, unless a measured triplet already gave a good
+    // enough orbit. The noise is drawn in the same order as a single pass
+    // over each triplet and its copies would draw it.
+    let measured_is_good_enough = search.best_rms < monte_carlo.skip_noise_below_rms;
+    if !measured_is_good_enough {
+        for triplet in triplets {
+            let (error_ra, error_dec) = extract_errors(observations, triplet.idx_obs);
+            for realization in triplet
+                .realizations_iter(
+                    &error_ra,
+                    &error_dec,
+                    monte_carlo.n_noise_realizations,
+                    monte_carlo.noise_scale,
+                    rng,
+                )
+                .skip(1)
             {
-                Ok(Some(elements)) => elements,
-                Ok(None) => {
-                    last_error = Some(OutfitError::InvalidConversion(
-                        "Conversion to equinoctial elements failed".to_string(),
-                    ));
-                    continue;
-                }
-                Err(e) => {
-                    last_error = Some(e);
-                    continue;
-                }
-            };
-
-            let rms = match score_orbit(
-                observations,
-                ctx,
-                &realization,
-                &equinoctial_elements,
-                window,
-                Some(best_rms),
-            ) {
-                Ok(v) if v.is_finite() => v,
-                Ok(v) => {
-                    last_error = Some(OutfitError::NonFiniteScore(v));
-                    continue;
-                }
-                Err(e) => {
-                    last_error = Some(e);
-                    continue;
-                }
-            };
-
-            if rms < best_rms {
-                best_rms = rms;
-                best_solution = Some(solution);
+                search.try_candidate(method, observations, ctx, window, &realization);
             }
         }
     }
 
-    if let Some(solution) = best_solution {
-        Ok((solution, best_rms))
-    } else {
-        let root_cause = match last_error {
-            Some(e) => e,
-            None => panic!("In estimate_best_orbit: no error captured but best_orbit is None, this should not happen"),
+    search.finish()
+}
+
+/// Best candidate found so far by [`estimate_best_orbit_over_triplets`].
+struct BestCandidate<M: TripletIODMethod + ?Sized> {
+    /// +∞ until a candidate is scored; avoids an Option in the hot path.
+    best_rms: f64,
+    best_solution: Option<M::Solution>,
+    /// Last failure, reported if no candidate succeeds.
+    last_error: Option<OutfitError>,
+    n_attempts: usize,
+}
+
+impl<M: TripletIODMethod + ?Sized> BestCandidate<M> {
+    fn new() -> Self {
+        Self {
+            best_rms: f64::INFINITY,
+            best_solution: None,
+            last_error: None,
+            n_attempts: 0,
+        }
+    }
+
+    /// Solve and score one (possibly noisy) triplet, and keep it if it beats
+    /// the best candidate. A failure is recorded and the search goes on.
+    fn try_candidate(
+        &mut self,
+        method: &M,
+        observations: &[&Observation],
+        ctx: &IODContext<'_>,
+        window: &RmsWindow,
+        realization: &ObsTriplet,
+    ) {
+        self.n_attempts += 1;
+
+        let solution = match method.solve_triplet(realization) {
+            Ok(solution) => solution,
+            Err(e) => {
+                self.last_error = Some(e);
+                return;
+            }
         };
-        Err(OutfitError::NoViableOrbit {
-            cause: Box::new(root_cause),
-            attempts: n_attempts,
-        })
+
+        // A candidate without an equinoctial form (parabolic orbit, …)
+        // cannot be scored: skip it, like a failed solve.
+        let equinoctial_elements = match M::orbit_of(&solution)
+            .to_equinoctial()
+            .map(|orbit| orbit.as_equinoctial())
+        {
+            Ok(Some(elements)) => elements,
+            Ok(None) => {
+                self.last_error = Some(OutfitError::InvalidConversion(
+                    "Conversion to equinoctial elements failed".to_string(),
+                ));
+                return;
+            }
+            Err(e) => {
+                self.last_error = Some(e);
+                return;
+            }
+        };
+
+        let rms = match score_orbit(
+            observations,
+            ctx,
+            realization,
+            &equinoctial_elements,
+            window,
+            Some(self.best_rms),
+        ) {
+            Ok(v) if v.is_finite() => v,
+            Ok(v) => {
+                self.last_error = Some(OutfitError::NonFiniteScore(v));
+                return;
+            }
+            Err(e) => {
+                self.last_error = Some(e);
+                return;
+            }
+        };
+
+        if rms < self.best_rms {
+            self.best_rms = rms;
+            self.best_solution = Some(solution);
+        }
+    }
+
+    /// The best candidate, or why there is none.
+    fn finish(self) -> Result<(M::Solution, f64), OutfitError> {
+        if let Some(solution) = self.best_solution {
+            Ok((solution, self.best_rms))
+        } else {
+            let root_cause = match self.last_error {
+                Some(e) => e,
+                None => panic!("In estimate_best_orbit: no error captured but best_orbit is None, this should not happen"),
+            };
+            Err(OutfitError::NoViableOrbit {
+                cause: Box::new(root_cause),
+                attempts: self.n_attempts,
+            })
+        }
     }
 }
 
@@ -306,5 +351,102 @@ mod tests {
             solution.get_orbit(),
             OrbitalElements::Cometary { .. }
         ));
+    }
+
+    /// Gauss, counting its triplet solves.
+    struct CountingGauss {
+        gauss: Gauss,
+        solves: AtomicUsize,
+    }
+
+    impl IODMethod for CountingGauss {
+        type Solution = GaussResult;
+
+        fn preparation(&self) -> &DatasetPreparation {
+            self.gauss.preparation()
+        }
+
+        fn estimate_best_orbit(
+            &self,
+            observations: &[&Observation],
+            ctx: &IODContext<'_>,
+            rng: &mut impl Rng,
+        ) -> Result<(GaussResult, f64), OutfitError> {
+            estimate_best_orbit_over_triplets(self, observations, ctx, rng)
+        }
+
+        fn into_fit_result(solution: GaussResult, rms: f64) -> FitOrbitResult {
+            Gauss::into_fit_result(solution, rms)
+        }
+    }
+
+    impl TripletIODMethod for CountingGauss {
+        fn triplet_selection(&self) -> &TripletSelection {
+            self.gauss.triplet_selection()
+        }
+
+        fn monte_carlo(&self) -> &MonteCarlo {
+            self.gauss.monte_carlo()
+        }
+
+        fn rms_window(&self) -> &RmsWindow {
+            self.gauss.rms_window()
+        }
+
+        fn solve_triplet(&self, triplet: &ObsTriplet) -> Result<GaussResult, OutfitError> {
+            self.solves.fetch_add(1, Ordering::Relaxed);
+            self.gauss.solve_triplet(triplet)
+        }
+
+        fn orbit_of(solution: &GaussResult) -> &OrbitalElements {
+            solution.get_orbit()
+        }
+    }
+
+    /// Fit K09R05F with the given threshold; return the RMS and the number
+    /// of triplet solves.
+    fn fit_k09r05f(skip_noise_below_rms: f64) -> (f64, usize) {
+        let dataset = corrected_dataset_2015ab();
+        let traj = dataset
+            .materialize_trajectory("K09R05F")
+            .unwrap()
+            .collect_into_vec();
+        let cache = OutfitCache::build(&dataset, &JPL_EPHEM_HORIZON, &UT1_PROVIDER, true).unwrap();
+        let method = CountingGauss {
+            gauss: Gauss::builder()
+                .n_noise_realizations(4)
+                .skip_noise_below_rms(skip_noise_below_rms)
+                .build()
+                .unwrap(),
+            solves: AtomicUsize::new(0),
+        };
+        let (_, rms) = method
+            .estimate_best_orbit(
+                &traj,
+                &IODContext::new(&cache, &JPL_EPHEM_HORIZON),
+                &mut StdRng::seed_from_u64(42),
+            )
+            .unwrap();
+        (rms, method.solves.load(Ordering::Relaxed))
+    }
+
+    /// The noisy copies are tried only when the measured triplets score
+    /// above the threshold, and they never worsen the result.
+    #[test]
+    fn test_noisy_copies_skipped_below_threshold() {
+        let (rms_full, solves_full) = fit_k09r05f(0.0);
+        let (rms_measured, solves_measured) = fit_k09r05f(f64::INFINITY);
+
+        // Threshold 0: every triplet and its 4 noisy copies.
+        assert_eq!(solves_full, 5 * solves_measured);
+        assert!(rms_full <= rms_measured);
+
+        // A threshold just above the measured-only RMS skips the noise; just
+        // below, it does not.
+        assert_eq!(
+            fit_k09r05f(rms_measured * 1.001),
+            (rms_measured, solves_measured)
+        );
+        assert_eq!(fit_k09r05f(rms_measured * 0.999), (rms_full, solves_full));
     }
 }

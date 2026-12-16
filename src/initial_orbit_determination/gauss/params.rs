@@ -208,6 +208,7 @@ impl GaussBuilder {
 
         n_noise_realizations: usize => monte_carlo;
         noise_scale: f64 => monte_carlo;
+        skip_noise_below_rms: f64 => monte_carlo;
 
         extf: f64 => rms_window;
         dtmax: f64 => rms_window;
@@ -251,9 +252,10 @@ impl fmt::Display for GaussParams {
         if !f.alternate() {
             return write!(
                 f,
-                "GaussParams(n_noise_realizations={}, noise_scale={:.2}, extf={:.2}, dtmax={:.1}d, dt_min={:.2}d, dt_max_triplet={:.1}d, max_triplets={}, max_ecc={:.2}, perihelion≤{:.1}AU, r2∈[{:.2},{:.1}]AU)",
+                "GaussParams(n_noise_realizations={}, noise_scale={:.2}, skip_noise_below_rms={:.2}, extf={:.2}, dtmax={:.1}d, dt_min={:.2}d, dt_max_triplet={:.1}d, max_triplets={}, max_ecc={:.2}, perihelion≤{:.1}AU, r2∈[{:.2},{:.1}]AU)",
                 self.monte_carlo.n_noise_realizations,
                 self.monte_carlo.noise_scale,
+                self.monte_carlo.skip_noise_below_rms,
                 self.rms_window.extf,
                 self.rms_window.dtmax,
                 self.triplets.dt_min,
@@ -320,6 +322,14 @@ impl fmt::Display for GaussParams {
             f,
             format!("noise_scale          = {:.3}", p.monte_carlo.noise_scale),
             "Scale factor for RA/DEC uncertainties",
+        )?;
+        write_param_line(
+            f,
+            format!(
+                "skip_noise_below_rms = {:.3}",
+                p.monte_carlo.skip_noise_below_rms
+            ),
+            "No noisy copies if measured RMS below",
         )?;
 
         writeln!(f, "\n[RMS window]")?;
@@ -412,6 +422,7 @@ mod tests {
         let p = GaussParams::default();
         assert_eq!(p.monte_carlo.n_noise_realizations, 20);
         assert_eq!(p.monte_carlo.noise_scale, 1.0);
+        assert_eq!(p.monte_carlo.skip_noise_below_rms, 1.0);
         assert_eq!(p.rms_window.extf, -1.0);
         assert_eq!(p.rms_window.dtmax, 30.0);
         assert_eq!(p.triplets.dt_min, 0.03);
@@ -441,6 +452,7 @@ mod tests {
             .gap_max(0.5)
             .max_triplets(7)
             .noise_scale(2.0)
+            .skip_noise_below_rms(0.5)
             .extf(1.5)
             .max_ecc(3.0)
             .kepler_eps(1e-12)
@@ -449,6 +461,7 @@ mod tests {
         assert_eq!(p.preparation.gap_max, 0.5);
         assert_eq!(p.triplets.max_triplets, 7);
         assert_eq!(p.monte_carlo.noise_scale, 2.0);
+        assert_eq!(p.monte_carlo.skip_noise_below_rms, 0.5);
         assert_eq!(p.rms_window.extf, 1.5);
         assert_eq!(p.orbit_filter.max_ecc, 3.0);
         assert_eq!(p.solver.kepler_eps, 1e-12);
@@ -458,6 +471,8 @@ mod tests {
     fn build_rejects_invalid_values() {
         let cases = [
             GaussBuilder::new().noise_scale(-1.0),
+            GaussBuilder::new().skip_noise_below_rms(-1.0),
+            GaussBuilder::new().skip_noise_below_rms(f64::NAN),
             GaussBuilder::new().dt_min(-1.0),
             GaussBuilder::new().dtmax(-1.0),
             GaussBuilder::new().max_ecc(-1.0),

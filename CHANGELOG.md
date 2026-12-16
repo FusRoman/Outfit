@@ -163,6 +163,29 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ### Changed
 
+- **Adaptive Monte Carlo in the Gauss IOD: noisy copies are skipped when a
+  measured triplet is already good**
+  - `estimate_best_orbit_over_triplets` used to solve every triplet followed
+    by its `n_noise_realizations` noisy copies. It now solves all the
+    measured triplets first; if the best normalised RMS is below the new
+    threshold, the noisy copies are not tried.
+  - New field `MonteCarlo::skip_noise_below_rms` (setter
+    `GaussBuilder::skip_noise_below_rms`), default `1.0`, must be `>= 0`. A
+    code that builds `MonteCarlo` as a struct literal without
+    `..Default::default()` must add it. `0` restores the previous behaviour,
+    with bit-for-bit identical results (the noise is drawn in the same
+    order).
+  - On 10 000 synthetic LSST seeds of 2-3 tracklets (16 threads), solves per
+    seed went from 184 to 110 and the throughput from 3 448 to 6 218 seeds/s
+    (x1.8). The share of true seeds with RMS < 1 is unchanged (94.3 %). 12 %
+    of the true seeds keep the orbit without noise, slightly worse (median
+    RMS x1.10, still < 1).
+  - On the validation pilot (2 342 MPC trajectories, IOD and differential
+    correction), the rate of good orbits is identical at every arc length
+    (1 to 30 d), no trajectory changes category, and the run is 17 % shorter.
+  - Migration: `.skip_noise_below_rms(0.0)` to get the previous results
+    exactly.
+
 - **Fewer heap allocations in the Gauss IOD hot path**
   - `velocity_correction_with_guess` and `to_equinoctial_for_ephemeris` built
     their error (`VelocityCorrectionError(String)`, `InvalidConversion`) with
