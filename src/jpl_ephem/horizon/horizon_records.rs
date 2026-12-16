@@ -559,9 +559,18 @@ mod test_horizon_records {
             let rb = b.interpolate(tau, true, true, n_sub);
             let rc = c.interpolate(tau, true, true, n_sub);
 
-            assert_relative_eq!(rc.position,  ra.position  * alpha + rb.position  * beta, max_relative = 1e-10);
-            assert_relative_eq!(rc.velocity.unwrap(),  ra.velocity.unwrap()  * alpha + rb.velocity.unwrap()  * beta, max_relative = 1e-10);
-            assert_relative_eq!(rc.acceleration.unwrap(), ra.acceleration.unwrap() * alpha + rb.acceleration.unwrap() * beta, max_relative = 1e-10);
+            // A component can come out of a cancellation (near zero while the others
+            // are large): a per-component relative tolerance then fails on rounding
+            // noise. The absolute floor scales with the vector's norm.
+            let tol = |v: &Vector3<f64>| 1e-10 * v.norm().max(1.0);
+
+            let pos = ra.position * alpha + rb.position * beta;
+            let vel = ra.velocity.unwrap() * alpha + rb.velocity.unwrap() * beta;
+            let acc = ra.acceleration.unwrap() * alpha + rb.acceleration.unwrap() * beta;
+
+            assert_relative_eq!(rc.position, pos, epsilon = tol(&pos), max_relative = 1e-10);
+            assert_relative_eq!(rc.velocity.unwrap(), vel, epsilon = tol(&vel), max_relative = 1e-10);
+            assert_relative_eq!(rc.acceleration.unwrap(), acc, epsilon = tol(&acc), max_relative = 1e-10);
         }
 
         // Property: small tau perturbations induce small output perturbations (continuity),
