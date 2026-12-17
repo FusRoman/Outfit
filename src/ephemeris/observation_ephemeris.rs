@@ -19,11 +19,11 @@
 //! - Intermediate computations use the **ecliptic mean J2000** frame; the final
 //!   apparent coordinates are returned in the **equatorial** frame (RA, DEC).
 
-use std::f64::consts::PI;
+use std::f64::consts::{PI, TAU};
 
 use hifitime::Epoch;
 use nalgebra::{Matrix6x3, Vector3, Vector6};
-use photom::{constants::DPI, observation_dataset::observation::Observation};
+use photom::{coordinates::equatorial::EquCoord, observation_dataset::observation::Observation};
 
 use crate::{
     cache::OutfitCache,
@@ -132,8 +132,12 @@ pub trait ObservationEphemeris {
     ///
     /// Remarks
     /// ----------
-    /// * Residuals are normalized by the astrometric uncertainties `error_ra` and `error_dec`.
-    /// * RA residuals are multiplied by `cos(dec)` to account for projection effects.
+    /// * Residuals are normalized by the astrometric uncertainties `ra_error` and
+    ///   `dec_error`: $(\Delta\alpha / \sigma_\alpha)^2 + (\Delta\delta / \sigma_\delta)^2$.
+    ///   `ra_error` is the error on the RA coordinate (on-sky error divided by
+    ///   $\cos\delta$), so the RA term needs no $\cos\delta$ factor; the
+    ///   weighting is the one of the differential correction.
+    /// * The RA difference is taken the short way round, across RA = 0 if needed.
     /// * All angles are in radians.
     ///
     /// Errors
@@ -396,26 +400,7 @@ impl ObservationEphemeris for Observation {
     ) -> Result<f64, OutfitError> {
         let (alpha, delta) = self.compute_apparent_position(cache, jpl, equinoctial_element)?;
 
-        let (self_ra, self_ra_err, self_dec, self_dec_err) = (
-            self.equ_coord().ra,
-            self.equ_coord().ra_error,
-            self.equ_coord().dec,
-            self.equ_coord().dec_error,
-        );
-
-        // ΔRA with wrapping to [-π, π]
-        let mut diff_alpha = (self_ra - alpha) % DPI;
-        if diff_alpha > PI {
-            diff_alpha -= DPI;
-        }
-
-        let diff_delta = self_dec - delta;
-
-        // Weighted RMS
-        let rms_ra = (self_dec.cos() * (diff_alpha / self_ra_err)).powi(2);
-        let rms_dec = (diff_delta / self_dec_err).powi(2);
-
-        Ok(rms_ra + rms_dec)
+        Ok(normalized_squared_residual(self.equ_coord(), alpha, delta))
     }
 
     fn compute_obs_and_partials_2body(
@@ -491,8 +476,87 @@ impl ObservationEphemeris for Observation {
     }
 }
 
+/// Sum of the squared normalized residuals (RA and DEC) of a measured
+/// position against a computed one `(alpha, delta)`.
+///
+/// The RA difference is reduced to $[-\pi, \pi]$, so positions on both
+/// sides of RA = 0 compare correctly.
+fn normalized_squared_residual(measured: &EquCoord, alpha: f64, delta: f64) -> f64 {
+    // Exact remainder in (-2π, 2π), then the short way round.
+    let raw = (measured.ra - alpha) % TAU;
+    let diff_alpha = if raw > PI {
+        raw - TAU
+    } else if raw < -PI {
+        raw + TAU
+    } else {
+        raw
+    };
+
+    let diff_delta = measured.dec - delta;
+
+    // `ra_error` is already the error on the RA coordinate (on-sky error
+    // divided by cos δ), so no cos δ factor here: same weighting as the
+    // differential correction.
+    let rms_ra = (diff_alpha / measured.ra_error).powi(2);
+    let rms_dec = (diff_delta / measured.dec_error).powi(2);
+
+    rms_ra + rms_dec
+}
+
 #[cfg(test)]
 mod test_observations_ephemeris {
+    /// `ra_error` is the uncertainty on the RA coordinate itself (photom
+    /// convention: the on-sky error divided by cos δ), so an RA offset of
+    /// one `ra_error` is a one-sigma residual at any declination, as in the
+    /// differential correction.
+    #[test]
+    fn test_ra_residual_is_normalized_by_coordinate_error() {
+        let sigma = 1e-6;
+        let measured = EquCoord {
+            ra: 1.0 + sigma,
+            ra_error: sigma,
+            dec: 60_f64.to_radians(),
+            dec_error: sigma,
+        };
+
+        let residual = super::normalized_squared_residual(&measured, 1.0, measured.dec);
+
+        assert!((residual - 1.0).abs() < 1e-6, "residual = {residual}");
+    }
+
+    /// A measured and a computed RA on both sides of RA = 0 are close: the
+    /// residual must use their short angular separation, whatever the side.
+    #[test]
+    fn test_residual_across_ra_zero_uses_short_separation() {
+        use std::f64::consts::TAU;
+        let sigma = 1e-6;
+        let measured = |ra: f64| EquCoord {
+            ra,
+            ra_error: sigma,
+            dec: 0.0,
+            dec_error: sigma,
+        };
+
+        // Separation of 2σ in RA, on the same side of RA = 0.
+        let reference =
+            super::normalized_squared_residual(&measured(1.0 + sigma), 1.0 - sigma, 0.0);
+        assert!((reference - 4.0).abs() < 1e-6, "reference = {reference}");
+
+        // Same separation across RA = 0, in both directions.
+        let measured_after_zero =
+            super::normalized_squared_residual(&measured(sigma), TAU - sigma, 0.0);
+        let measured_before_zero =
+            super::normalized_squared_residual(&measured(TAU - sigma), sigma, 0.0);
+        assert!(
+            (measured_after_zero - 4.0).abs() < 1e-6,
+            "after zero = {measured_after_zero}"
+        );
+        assert!(
+            (measured_before_zero - 4.0).abs() < 1e-6,
+            "before zero = {measured_before_zero}"
+        );
+    }
+
     use super::*;
 
     mod tests_compute_apparent_position {
@@ -1042,7 +1106,7 @@ mod test_observations_ephemeris {
 
             let obs = obs_dataset.get_observation(0).unwrap();
             let rms_error = obs.ephemeris_error(&cache, &JPL_EPHEM_HORIZON, &equinoctial_element);
-            assert_eq!(rms_error.unwrap(), 75.0044563889242);
+            assert_eq!(rms_error.unwrap(), 138.9167600606781);
         }
 
         #[test]

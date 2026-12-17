@@ -1,10 +1,10 @@
 [package]
 name = "outfit"
-version = "5.0.2"
+version = "6.0.0"
 edition = "2021"
 license-file = "LICENSE"
 rust-version = "1.94.0"
-description = "Orbit determination toolkit in Rust. Provides astrometric parsing, observer management, and initial orbit determination (Gauss method) with JPL ephemeris support."
+description = "Orbit determination toolkit in Rust: pluggable initial orbit determination methods, least-squares differential correction, and ephemeris generation, with JPL ephemeris support."
 readme = "README.md"
 repository = "https://github.com/FusRoman/Outfit"
 homepage = "https://github.com/FusRoman/Outfit"
@@ -33,6 +33,7 @@ hifitime = { version = "4.3", default-features = false, features = [
     "std",
 ] }
 nalgebra = { version = "0.34.2" }
+levenberg-marquardt = { version = "0.15.0", default-features = false }
 ordered-float = { version = "5.0.0", default-features = false }
 smallvec = { version = "1.14.0", default-features = false }
 thiserror = { version = "2.0.12", default-features = false }
@@ -99,6 +100,10 @@ required-features = ["parallel"]
 
 [[bench]]
 name = "propagate_universal"
+harness = false
+
+[[bench]]
+name = "gauss_iod"
 harness = false
 
 [profile.dev]

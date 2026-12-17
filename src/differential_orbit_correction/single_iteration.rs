@@ -27,9 +27,13 @@
 //!
 //! ## Observation failures
 //!
-//! If the orbit propagator fails for an individual observation (e.g. light-time
-//! non-convergence), that observation is silently skipped and treated as inactive
-//! for this iteration.  All other observations are processed normally.
+//! If the position at an active observation cannot be predicted from the
+//! orbit (propagation or light-time failure), the iteration fails with
+//! [`OutfitError::ObservationPredictionFailed`]. Skipping the observation
+//! instead would compute the RMS, the normal matrix and the correction on a
+//! subset of the observations that depends on the orbit, and make the RMS of
+//! two orbits incomparable: a wild orbit whose propagation fails at most
+//! epochs could even look good on the few that remain.
 
 use photom::observation_dataset::observation::Observation;
 
@@ -84,8 +88,8 @@ pub struct SingleIterationResult {
     /// Per-observation fit data with updated residuals and chi values.
     ///
     /// The `i`-th entry corresponds to the `i`-th input observation.
-    /// Observations that failed to propagate keep their residuals from the
-    /// previous iteration (or `0.0` on the first call).
+    /// Inactive observations keep their residuals from the previous
+    /// iteration (or `0.0` on the first call).
     pub updated_obs_fit_data: Vec<ObsFitData>,
     /// Per-observation linearised equations built during this iteration.
     ///
@@ -132,10 +136,10 @@ pub struct SingleIterationResult {
 ///
 /// # Errors
 ///
-/// Returns [`OutfitError`] only if the normal-equation solver itself fails
-/// (e.g. the normal matrix is identically zero because all observations are
-/// inactive).  Per-observation propagation failures are handled gracefully by
-/// skipping the failing observation.
+/// - [`OutfitError::ObservationPredictionFailed`] — the position at an
+///   active observation could not be predicted from `elements` (see the
+///   module documentation); inactive observations are not predicted.
+/// - any error of the normal-equation solver.
 ///
 /// # Panics
 ///
@@ -160,8 +164,8 @@ pub fn single_iteration(
 
     // ── 1. Build observation equations ───────────────────────────────────────
     //
-    // For each observation, attempt to compute predicted (RA, DEC) and element
-    // partials.  Failures are logged and the observation is marked inactive.
+    // For each active observation, compute the predicted (RA, DEC) and the
+    // element partials; the first failure ends the iteration.
 
     // Collect (ObservationEquation, updated ObsFitData) pairs.
     let (equations, updated_obs_fit_data): (Vec<ObservationEquation>, Vec<ObsFitData>) =
@@ -172,7 +176,7 @@ pub fn single_iteration(
                 // Inactive observations: build a zero-weight placeholder and keep
                 // the existing residuals unchanged.
                 if !fit_data.is_active() {
-                    return (
+                    return Ok((
                         ObservationEquation::uncorrelated(
                             nalgebra::Vector6::zeros(),
                             nalgebra::Vector6::zeros(),
@@ -183,7 +187,7 @@ pub fn single_iteration(
                             false,
                         ),
                         fit_data.clone(),
-                    );
+                    ));
                 }
 
                 // Propagate orbit and compute predicted position + element partials.
@@ -199,65 +203,47 @@ pub fn single_iteration(
                         perturber_ephem,
                     ),
                 };
-                match partials_result {
-                    Ok(partials) => {
-                        // Residual RA: angular difference in (−π, π] accounting for wrapping.
-                        // The observed RA is corrected for the catalogue bias before differencing.
-                        let obs_ra_debiased = obs.equ_coord().ra - fit_data.bias_ra;
-                        let residual_ra = angular_diff(obs_ra_debiased, partials.ra);
+                let partials =
+                    partials_result.map_err(|err| OutfitError::ObservationPredictionFailed {
+                        mjd_tt: obs.mjd_tt(),
+                        cause: err.to_string(),
+                    })?;
 
-                        // Residual Dec: simple difference (no wrapping needed).
-                        let obs_dec_debiased = obs.equ_coord().dec - fit_data.bias_dec;
-                        let residual_dec = obs_dec_debiased - partials.dec;
+                // Residual RA: angular difference in (−π, π] accounting for wrapping.
+                // The observed RA is corrected for the catalogue bias before differencing.
+                let obs_ra_debiased = obs.equ_coord().ra - fit_data.bias_ra;
+                let residual_ra = angular_diff(obs_ra_debiased, partials.ra);
 
-                        // chi = normalised residual magnitude for this observation.
-                        let chi = ((residual_ra / fit_data.sigma_ra).powi(2)
-                            + (residual_dec / fit_data.sigma_dec).powi(2))
-                        .sqrt();
+                // Residual Dec: simple difference (no wrapping needed).
+                let obs_dec_debiased = obs.equ_coord().dec - fit_data.bias_dec;
+                let residual_dec = obs_dec_debiased - partials.dec;
 
-                        let eq = ObservationEquation::uncorrelated(
-                            partials.d_ra_d_elem,
-                            partials.d_dec_d_elem,
-                            residual_ra,
-                            residual_dec,
-                            fit_data.sigma_ra,
-                            fit_data.sigma_dec,
-                            true,
-                        );
+                // chi = normalised residual magnitude for this observation.
+                let chi = ((residual_ra / fit_data.sigma_ra).powi(2)
+                    + (residual_dec / fit_data.sigma_dec).powi(2))
+                .sqrt();
 
-                        let updated = ObsFitData {
-                            residual_ra,
-                            residual_dec,
-                            chi,
-                            ..fit_data.clone()
-                        };
+                let eq = ObservationEquation::uncorrelated(
+                    partials.d_ra_d_elem,
+                    partials.d_dec_d_elem,
+                    residual_ra,
+                    residual_dec,
+                    fit_data.sigma_ra,
+                    fit_data.sigma_dec,
+                    true,
+                );
 
-                        (eq, updated)
-                    }
-                    Err(err) => {
-                        eprintln!(
-                        "single_iteration: propagation failed for observation at MJD {:.4}: {}. \
-                         Observation skipped for this iteration.",
-                        obs.mjd_tt(),
-                        err
-                    );
-                        // Keep previous residuals; mark as inactive for this
-                        // iteration only (do not change the selection flag).
-                        (
-                            ObservationEquation::uncorrelated(
-                                nalgebra::Vector6::zeros(),
-                                nalgebra::Vector6::zeros(),
-                                0.0,
-                                0.0,
-                                1.0, // dummy sigma
-                                1.0,
-                                false,
-                            ),
-                            fit_data.clone(),
-                        )
-                    }
-                }
+                let updated = ObsFitData {
+                    residual_ra,
+                    residual_dec,
+                    chi,
+                    ..fit_data.clone()
+                };
+
+                Ok((eq, updated))
             })
+            .collect::<Result<Vec<_>, OutfitError>>()?
+            .into_iter()
             .unzip();
 
     // ── 2. Solve normal equations ─────────────────────────────────────────────
@@ -445,6 +431,58 @@ mod single_iteration_tests {
             elements.semi_major_axis,
             epsilon = 1e-15
         );
+    }
+
+    /// An active observation that cannot be predicted from the orbit fails
+    /// the iteration, with its epoch, instead of being skipped; inactive
+    /// observations are not predicted and cannot fail it.
+    #[test]
+    fn test_unpredictable_observation_fails_the_iteration() {
+        let t0 = 59000.0;
+        // e ≈ 1.12: the N-body propagator rejects non-elliptical orbits.
+        let hyperbolic = EquinoctialElements {
+            eccentricity_sin_lon: 0.8,
+            eccentricity_cos_lon: 0.8,
+            ..circular_elements(t0)
+        };
+        let (obs_dataset, cache) = make_dataset_and_cache(t0, 10.0, 6);
+        let observations: Vec<Observation> = (0..6)
+            .map(|i| obs_dataset.get_observation(i).unwrap().clone())
+            .collect();
+        let active: Vec<ObsFitData> = observations
+            .iter()
+            .map(|obs| ObsFitData::new(obs.equ_coord().ra_error, obs.equ_coord().dec_error))
+            .collect();
+        let propagator = PropagatorKind::NBody(crate::propagator::NBodyConfig::default());
+        let run = |fit_data: &[ObsFitData]| {
+            single_iteration(
+                &observations,
+                fit_data,
+                &hyperbolic,
+                &[true; 6],
+                &cache,
+                &JPL_EPHEM_HORIZON,
+                true,
+                &propagator,
+                None,
+            )
+        };
+
+        match run(&active) {
+            Err(OutfitError::ObservationPredictionFailed { mjd_tt, .. }) => {
+                assert_eq!(mjd_tt, observations[0].mjd_tt());
+            }
+            other => panic!("expected ObservationPredictionFailed, got {other:?}"),
+        }
+
+        let inactive: Vec<ObsFitData> = active
+            .iter()
+            .map(|fit| ObsFitData {
+                selection: ObsSelection::Rejected,
+                ..fit.clone()
+            })
+            .collect();
+        assert!(run(&inactive).is_ok());
     }
 
     /// When `apply_correction = false`, the returned elements must be

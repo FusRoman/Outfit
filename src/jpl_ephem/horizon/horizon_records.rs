@@ -66,8 +66,16 @@
 //! * [`InterpResult`](crate::jpl_ephem::horizon::interpolation_result::InterpResult) – evaluated state container.
 //! * [`HorizonID`](crate::jpl_ephem::horizon::horizon_ids::HorizonID) – body identifiers.
 use nalgebra::Vector3;
+use smallvec::{smallvec, SmallVec};
 
 use super::interpolation_result::InterpResult;
+
+/// Chebyshev basis buffer used by [`HorizonRecord::interpolate`].
+///
+/// JPL DE files carry at most a few tens of coefficients per sub-interval
+/// (DE440: 14 for Mercury), so the basis stays on the stack and an
+/// interpolation performs no heap allocation. Larger records spill to the heap.
+type ChebBasis = SmallVec<[f64; 32]>;
 
 /// One interpolation segment from a Horizons DATA RECORD.
 ///
@@ -214,7 +222,7 @@ impl HorizonRecord {
         let mut twot = 0.;
         let n_coeff = self.x.len();
 
-        let mut tcheb = vec![0.0; n_coeff];
+        let mut tcheb: ChebBasis = smallvec![0.0; n_coeff];
         tcheb[0] = 1.0;
 
         if tc != tcheb[1] {
@@ -236,11 +244,11 @@ impl HorizonRecord {
 
         let afac = vfac * vfac;
 
-        let mut tcheb_deriv = vec![0.0; n_coeff];
+        let mut tcheb_deriv: ChebBasis = smallvec![0.0; n_coeff];
         tcheb_deriv[1] = 1.0;
         tcheb_deriv[2] = twot + twot;
 
-        let mut tcheb_accel = vec![0.0; n_coeff];
+        let mut tcheb_accel: ChebBasis = smallvec![0.0; n_coeff];
 
         if compute_velocity && n_coeff > 1 {
             for i in 3..n_coeff {
@@ -260,7 +268,7 @@ impl HorizonRecord {
             }
         }
 
-        let eval = |coeffs: &Vec<f64>, basis: &Vec<f64>| -> f64 {
+        let eval = |coeffs: &[f64], basis: &[f64]| -> f64 {
             coeffs.iter().zip(basis.iter()).map(|(c, b)| c * b).sum()
         };
 
@@ -559,9 +567,18 @@ mod test_horizon_records {
             let rb = b.interpolate(tau, true, true, n_sub);
             let rc = c.interpolate(tau, true, true, n_sub);
 
-            assert_relative_eq!(rc.position,  ra.position  * alpha + rb.position  * beta, max_relative = 1e-10);
-            assert_relative_eq!(rc.velocity.unwrap(),  ra.velocity.unwrap()  * alpha + rb.velocity.unwrap()  * beta, max_relative = 1e-10);
-            assert_relative_eq!(rc.acceleration.unwrap(), ra.acceleration.unwrap() * alpha + rb.acceleration.unwrap() * beta, max_relative = 1e-10);
+            // A component can come out of a cancellation (near zero while the others
+            // are large): a per-component relative tolerance then fails on rounding
+            // noise. The absolute floor scales with the vector's norm.
+            let tol = |v: &Vector3<f64>| 1e-10 * v.norm().max(1.0);
+
+            let pos = ra.position * alpha + rb.position * beta;
+            let vel = ra.velocity.unwrap() * alpha + rb.velocity.unwrap() * beta;
+            let acc = ra.acceleration.unwrap() * alpha + rb.acceleration.unwrap() * beta;
+
+            assert_relative_eq!(rc.position, pos, epsilon = tol(&pos), max_relative = 1e-10);
+            assert_relative_eq!(rc.velocity.unwrap(), vel, epsilon = tol(&vel), max_relative = 1e-10);
+            assert_relative_eq!(rc.acceleration.unwrap(), acc, epsilon = tol(&acc), max_relative = 1e-10);
         }
 
         // Property: small tau perturbations induce small output perturbations (continuity),

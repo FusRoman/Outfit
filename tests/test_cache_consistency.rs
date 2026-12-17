@@ -4,7 +4,7 @@ use approx::assert_abs_diff_eq;
 use camino::Utf8Path;
 use hifitime::ut1::Ut1Provider;
 use nalgebra::Vector3;
-use outfit::{cache::OutfitCache, IODParams, JPLEphem};
+use outfit::{cache::OutfitCache, Gauss, JPLEphem};
 use photom::{
     observation_dataset::ObsDataset,
     observer::error_model::{ModelCorrection, ObsErrorModel},
@@ -15,7 +15,7 @@ const POSITION_EPSILON: f64 = 1e-12;
 struct CacheFixture {
     ut1_provider: Ut1Provider,
     jpl_ephem: JPLEphem,
-    default_params: IODParams,
+    default_params: Gauss,
 }
 
 impl CacheFixture {
@@ -27,7 +27,7 @@ impl CacheFixture {
         Self {
             ut1_provider,
             jpl_ephem,
-            default_params: IODParams::default(),
+            default_params: Gauss::default(),
         }
     }
 
@@ -36,7 +36,7 @@ impl CacheFixture {
 
         let obs_dataset = obs_dataset
             .with_error_model(ObsErrorModel::FCCT14)
-            .apply_batch_rms_correction(self.default_params.gap_max);
+            .apply_batch_rms_correction(self.default_params.params().preparation.gap_max);
 
         let cache = OutfitCache::build(&obs_dataset, &self.jpl_ephem, &self.ut1_provider, false)
             .expect("Failed to build outfit cache");

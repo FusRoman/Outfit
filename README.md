@@ -104,8 +104,8 @@ Outfit is one half of a two-crate pipeline:
 A typical workflow:
 
 1. Use **photom** to load observations into an `ObsDataset`.
-2. Call **outfit**'s `FitIOD::fit_iod` / `FitIOD::fit_full_iod` for initial orbit determination, or `FitLSQ::fit_lsq` for a full least-squares fit.
-3. Inspect the returned `GaussResult` / `DifferentialCorrectionOutput` and RMS values.
+2. Pick an IOD method (`Gauss`) and call **outfit**'s `FitIOD::fit_iod` / `FitIOD::fit_full_iod` for initial orbit determination, or `FitLSQ::fit_lsq` for a full least-squares fit.
+3. Inspect the returned `FitOrbitResult` values (`orbital_elements()`, `orbit_quality()`).
 4. Optionally, call `OrbitalElements::compute` with an `EphemerisRequest` to generate predicted positions.
 
 ---
@@ -139,9 +139,8 @@ use photom::observation_dataset::ObsDataset;
 use photom::observer::error_model::ObsErrorModel;
 use hifitime::ut1::Ut1Provider;
 use rand::{rngs::StdRng, SeedableRng};
-use outfit::obs_dataset::FitIOD;
 use outfit::jpl_ephem::{download_jpl_file::EphemFileSource, JPLEphem};
-use outfit::IODParams;
+use outfit::{FitIOD, Gauss};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Load observations (photom handles I/O).
@@ -154,8 +153,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Earth orientation corrections.
     let ut1 = Ut1Provider::download_from_jpl("latest_eop2.long")?;
 
-    // Configure IOD parameters.
-    let params = IODParams::builder()
+    // Choose and configure the IOD method.
+    let gauss = Gauss::builder()
         .n_noise_realizations(10)
         .max_obs_for_triplets(50)
         .max_triplets(30)
@@ -164,17 +163,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut rng = StdRng::seed_from_u64(42);
 
     // Run Gauss IOD — outfit does the orbital computation.
-    let (best_orbit, best_rms) = dataset.fit_iod(
+    let best = dataset.fit_iod(
         "K09R05F",
+        &gauss,
         &jpl,
         &ut1,
-        &params,
         ObsErrorModel::FCCT14,
         &mut rng,
     )?;
 
-    println!("Best orbit: {best_orbit}");
-    println!("RMS: {best_rms:.6}");
+    println!("Best orbit: {:?}", best.orbital_elements());
+    println!("RMS: {:.6}", best.orbit_quality());
     Ok(())
 }
 ```
@@ -186,9 +185,8 @@ use photom::observation_dataset::ObsDataset;
 use photom::observer::error_model::ObsErrorModel;
 use hifitime::ut1::Ut1Provider;
 use rand::{rngs::StdRng, SeedableRng};
-use outfit::obs_dataset::{FitIOD, FullOrbitResult};
 use outfit::jpl_ephem::{download_jpl_file::EphemFileSource, JPLEphem};
-use outfit::IODParams;
+use outfit::{FitIOD, FullOrbitResult, Gauss};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let dataset = ObsDataset::from_mpc_80_col("tests/data/2015AB.obs")?;
@@ -197,26 +195,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let jpl = JPLEphem::new(&jpl_source)?;
     let ut1 = Ut1Provider::download_from_jpl("latest_eop2.long")?;
 
-    let params = IODParams::builder()
+    let gauss = Gauss::builder()
         .n_noise_realizations(10)
         .max_obs_for_triplets(50)
         .build()?;
 
     let mut rng = StdRng::seed_from_u64(42);
 
-    // Run Gauss IOD for every trajectory in the dataset.
+    // Run Gauss IOD for every trajectory in the dataset
+    // (`fit_full_iod_parallel` with the `parallel` feature).
     let results: FullOrbitResult = dataset.fit_full_iod(
+        &gauss,
         &jpl,
         &ut1,
-        &params,
         ObsErrorModel::FCCT14,
         &mut rng,
     )?;
 
     for (traj_id, res) in &results {
         match res {
-            Ok((gauss, rms)) => println!("{traj_id} → RMS = {rms:.4}\n{gauss}"),
-            Err(e)           => eprintln!("{traj_id} → error: {e}"),
+            Ok(fit) => println!("{traj_id:?} → RMS = {:.4}", fit.orbit_quality()),
+            Err(e)  => eprintln!("{traj_id:?} → error: {e}"),
         }
     }
     Ok(())
@@ -236,6 +235,35 @@ Outfit implements the **Gauss method** on observation triplets:
 5. Evaluate **RMS of normalized astrometric residuals** on an extended arc to rank solutions.
 
 Designed for **robustness and speed** in survey-scale use (LSST, ZTF, ...).
+
+### Layered API
+
+Every IOD method implements the `IODMethod` trait (`Gauss` today), so all
+entry points work with any method, including one you write yourself:
+
+| Level | Entry points | Use it for |
+|---|---|---|
+| One call | `FitIOD::fit_iod`, `fit_full_iod`, `fit_full_iod_parallel`, `FitLSQ::fit_lsq` | Fit a dataset in one line |
+| Pipeline | `PreparedDataset::new`, `fit`, `fit_iter`, `par_fit_iter`, `IODMethod::estimate_best_orbit` | Prepare once, then fit on demand or as a stream (linking systems) |
+| Building blocks | `ObsTriplet`, `generate_triplets`, `score_orbit`, `Gauss::solve_triplet` / `solve_all`, `estimate_best_orbit_over_triplets` | Assemble your own algorithm |
+
+```rust,no_run
+use outfit::initial_orbit_determination::prelude::*;
+# fn run(dataset: photom::observation_dataset::ObsDataset, jpl: &outfit::JPLEphem,
+#        ut1: &hifitime::ut1::Ut1Provider) -> Result<(), outfit::OutfitError> {
+use photom::observer::error_model::ObsErrorModel;
+use rand::{rngs::StdRng, SeedableRng};
+
+let gauss = Gauss::default();
+let prepared = PreparedDataset::new(
+    dataset, jpl, ut1, ObsErrorModel::FCCT14,
+    &gauss.params().preparation, &mut StdRng::seed_from_u64(42),
+)?;
+for (traj_id, result) in prepared.fit_iter(&gauss)? {
+    // stream results without keeping them all in memory
+}
+# Ok(()) }
+```
 
 ---
 
@@ -259,7 +287,7 @@ use hifitime::ut1::Ut1Provider;
 use rand::{rngs::StdRng, SeedableRng};
 use outfit::differential_orbit_correction::{DifferentialCorrectionConfig, FitLSQ};
 use outfit::jpl_ephem::{download_jpl_file::EphemFileSource, JPLEphem};
-use outfit::IODParams;
+use outfit::Gauss;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let dataset = ObsDataset::from_mpc_80_col("tests/data/2015AB.obs")?;
@@ -268,7 +296,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let jpl = JPLEphem::new(&jpl_source)?;
     let ut1 = Ut1Provider::download_from_jpl("latest_eop2.long")?;
 
-    let iod_params = IODParams::builder().build()?;
+    let gauss = Gauss::default();
     let dc_config = DifferentialCorrectionConfig::default();
 
     let mut rng = StdRng::seed_from_u64(42);
@@ -278,7 +306,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         &jpl,
         &ut1,
         ObsErrorModel::FCCT14,
-        &iod_params,
+        &gauss,
         &dc_config,
         None,   // no pre-computed initial orbits
         &mut rng,
@@ -471,7 +499,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 - **Precompute observer positions** to avoid ephemeris I/O in hot paths.
 - Compile with `--release` for production.
 - Keep ephemerides cached locally to avoid I/O stalls on repeated runs.
-- For large trajectory sets, tune `IODParams.batch_size` (with `parallel`) so each batch fits comfortably in cache (start with 4–8 and benchmark).
+- For large trajectory sets, enable `parallel` and use `fit_full_iod_parallel` or `PreparedDataset::par_fit_iter`; each trajectory gets its own seed, so results do not depend on the number of threads.
 - Handle errors explicitly: a non-finite RMS surfaces as `OutfitError::NonFiniteScore`.
 
 ---
@@ -526,3 +554,9 @@ This project is licensed under the **CeCILL-C** Free Software License Agreement.
 
 - The **OrbFit** project and its authors for foundational algorithms and references.
 - The maintainers of **JPL** ephemerides and the broader open-source ecosystem (linear algebra, I/O, benchmarking crates) that Outfit builds upon.
+
+## AI Disclosure
+
+D3 — [daliascale.org](https://daliascale.org)
+
+D3: Human and AI act as creative partners. AI shapes ideas or output in meaningful ways, but humans retain authorial control.

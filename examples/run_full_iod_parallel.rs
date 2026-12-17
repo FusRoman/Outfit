@@ -3,9 +3,7 @@
 use std::collections::HashMap;
 
 use hifitime::ut1::Ut1Provider;
-use outfit::{
-    jpl_ephem::download_jpl_file::EphemFileSource, FitIOD, IODParams, JPLEphem, OutfitError,
-};
+use outfit::{jpl_ephem::download_jpl_file::EphemFileSource, FitIOD, Gauss, JPLEphem, OutfitError};
 use photom::{
     io::polars::{ContiguousChoice, FromPolarsArgs},
     observation_dataset::ObsDataset,
@@ -63,6 +61,7 @@ fn outfit_error_label(err: &OutfitError) -> &'static str {
         #[cfg(feature = "ephem-anise")]
         OutfitError::AniseEphemerisError(_) => "AniseEphemerisError",
         OutfitError::NBodyPropagationFailed(_) => "NBodyPropagationFailed",
+        OutfitError::ObservationPredictionFailed { .. } => "ObservationPredictionFailed",
         OutfitError::DegenerateState(_) => "DegenerateState",
         OutfitError::NewtonRaphsonKeplerConvergence => "NewtonRaphsonKeplerConvergence",
         OutfitError::BrentDekkerKeplerConvergence => "BrettDekkerKeplerConvergence",
@@ -74,6 +73,12 @@ fn main() -> Result<(), OutfitError> {
 
     let lf = LazyFrame::scan_parquet(path_data.into(), Default::default())
         .expect("scan_parquet must succeed")
+        // The file stores RA and Dec in degrees; photom expects radians and
+        // converts nothing. The uncertainties are already in radians.
+        .with_columns([
+            (col("ra") * lit(std::f64::consts::PI / 180.0)).alias("ra"),
+            (col("dec") * lit(std::f64::consts::PI / 180.0)).alias("dec"),
+        ])
         .filter(col("traj_id").is_not_null())
         .filter(
             col("traj_id")
@@ -100,7 +105,7 @@ fn main() -> Result<(), OutfitError> {
         .max()
         .unwrap();
 
-    let default = IODParams::builder()
+    let default = Gauss::builder()
         .n_noise_realizations(10)
         .noise_scale(1.1)
         .max_obs_for_triplets(max_traj_size)
@@ -122,9 +127,9 @@ fn main() -> Result<(), OutfitError> {
 
     let full_orbit = obs_dataset
         .fit_full_iod_parallel(
+            &default,
             &jpl_ephem,
             &ut1_provider,
-            &default,
             ObsErrorModel::FCCT14,
             &mut StdRng::seed_from_u64(42),
         )

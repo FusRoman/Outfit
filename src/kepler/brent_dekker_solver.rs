@@ -46,19 +46,11 @@ const PHI: f64 = 1.618_033_988_749_895;
 // Residual evaluation
 // ---------------------------------------------------------------------------
 
-/// Evaluate the universal Kepler residual  $ f(\psi) $ .
-///
-///  $ f(\psi) = r_0 \cdot s_1(\psi,\alpha) + \sigma_0 \cdot s_2(\psi,\alpha)
-///            + s_3(\psi,\alpha) - \sqrt{\mu} \cdot \Delta t $
-///
-/// A root of this function corresponds to the universal anomaly  $ \psi^* $  at
-/// time  $ \Delta t $ . `alpha` is the reciprocal semi-major-axis convention
-/// ( $ \alpha = -1/a $ ), so no extra `mu` factor is needed on the `s2`/`s3`
-/// terms — see [`UniversalKeplerParams`](crate::kepler::UniversalKeplerParams).
+/// Universal Kepler residual $K(\psi)$; see
+/// [`UniversalKeplerParams::kepler_residual`].
 #[inline(always)]
 fn kepler_residual(psi: f64, params: &UniversalKeplerParams) -> f64 {
-    let (_, s1, s2, s3) = s_funct(psi, params.alpha);
-    params.r0 * s1 + params.sig0 * s2 + s3 - params.mu.sqrt() * params.dt
+    params.kepler_residual(psi).value
 }
 
 // ---------------------------------------------------------------------------
@@ -466,7 +458,7 @@ fn update_bracket(state: &mut BrentState, next_psi: f64, f_next: f64) {
 /// * [`s_funct`](crate::kepler::s_funct) – Stumpff auxiliary functions.
 /// * [`prelim_kepuni`](crate::kepler::UniversalKeplerParams::prelim_kepuni) – Initial guess used to
 ///   seed the bracket search.
-/// * [`solve_kepuni_newton`](crate::kepler::newton_solver::solve_kepuni_newton) –
+/// * [`solve_kepuni`](crate::kepler::newton_solver::solve_kepuni) –
 ///   Alternative Newton–Raphson solver.
 pub fn solve_kepuni_brent_dekker(
     params: &UniversalKeplerParams,
