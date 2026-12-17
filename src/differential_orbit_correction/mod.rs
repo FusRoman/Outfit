@@ -3,27 +3,31 @@ use photom::observation_dataset::observation::Observation;
 
 pub mod diff_cor;
 pub mod least_square;
+pub mod levenberg_marquardt;
 pub mod obs_dataset_api;
 pub mod obs_fit_data;
 pub mod outlier_rejection;
 pub mod single_iteration;
 
 pub use diff_cor::{
-    run_differential_correction, DifferentialCorrectionConfig, DifferentialCorrectionOutput,
+    run_differential_correction, DifferentialCorrectionConfig, DifferentialCorrectionMethod,
+    DifferentialCorrectionOutput, DifferentialCorrectionStatus,
 };
 pub use least_square::{
     angular_diff, rescale_covariance, solve_weighted_least_squares, DifferentialCorrectionResult,
     ObservationEquation, OrbitalUncertainty,
 };
+pub use levenberg_marquardt::LevenbergMarquardtConfig;
 pub use obs_dataset_api::FitLSQ;
 pub use obs_fit_data::{ObsFitData, ObsSelection};
 pub use outlier_rejection::{update_observation_selection, OutlierRejectionConfig};
 pub use single_iteration::{single_iteration, SingleIterationResult};
 
 use crate::{
-    cache::OutfitCache, constants::FitOrbitResult,
-    initial_orbit_determination::obs_dataset_api::run_iod_on_observations, IODParams, JPLEphem,
-    OutfitError,
+    cache::OutfitCache,
+    constants::FitOrbitResult,
+    initial_orbit_determination::{api::run_iod_on_observations, IODContext, IODMethod},
+    JPLEphem, OutfitError,
 };
 
 /// Returns the 2×2 diagonal weight matrix for a single astrometric observation.
@@ -57,11 +61,49 @@ pub fn observation_weight(obs: &Observation, rejected: bool) -> Matrix2<f64> {
     Matrix2::new(1.0 / sa2, 0.0, 0.0, 1.0 / sd2)
 }
 
-pub fn differential_correction(
+/// Differential correction of one trajectory, started from an IOD orbit.
+///
+/// Builds the starting equinoctial elements, from `initial_orbits` when
+/// given or else from an IOD run with `iod_method`, then the per-observation
+/// weights from the observation uncertainties, and runs
+/// [`run_differential_correction`].
+///
+/// # Arguments
+///
+/// - `observations` — time-sorted observations of one trajectory, with their
+///   uncertainties already set by the error model.
+/// - `cache` — observer geometry cache of the dataset the observations come
+///   from.
+/// - `jpl` — planetary ephemeris.
+/// - `iod_method` — IOD method used when `initial_orbits` is `None`.
+/// - `diff_cor_config` — tuning of the correction.
+/// - `initial_orbits` — starting orbit, which must be an IOD result; `None`
+///   runs `iod_method` first.
+/// - `rng` — random generator of the IOD (unused when `initial_orbits` is
+///   given).
+///
+/// # Returns
+///
+/// `FitOrbitResult::DifferentialCorrection((elements, normalised_rms))`, the
+/// elements carrying the covariance of the fit. The run status
+/// ([`DifferentialCorrectionStatus`]) is not kept in this result: call
+/// [`run_differential_correction`] directly when it matters.
+///
+/// # Errors
+///
+/// - Any error of the IOD when `initial_orbits` is `None`.
+/// - [`OutfitError::DifferentialCorrectionFailed`] if `initial_orbits` is
+///   itself a differential-correction result.
+/// - Every error of [`run_differential_correction`]
+///   ([`OutfitError::DifferentialCorrectionDiverged`],
+///   [`OutfitError::BizarreOrbit`], …). The starting orbit is **not**
+///   returned in place of a failed correction: a caller that wants it as a
+///   fallback keeps its own copy.
+pub fn differential_correction<M: IODMethod>(
     observations: &[Observation],
     cache: &OutfitCache,
     jpl: &JPLEphem,
-    iod_params: &IODParams,
+    iod_method: &M,
     diff_cor_config: &DifferentialCorrectionConfig,
     initial_orbits: Option<&FitOrbitResult>,
     rng: &mut impl rand::Rng,
@@ -76,7 +118,9 @@ pub fn differential_correction(
             ));
         }
         Some(orbit) => orbit.clone(),
-        None => run_iod_on_observations(observations, cache, jpl, iod_params, rng)?,
+        None => {
+            run_iod_on_observations(observations, &IODContext::new(cache, jpl), iod_method, rng)?
+        }
     };
 
     let equinoctial_elements = initial_orbit
@@ -94,22 +138,17 @@ pub fn differential_correction(
         .collect();
 
     // ── Run the differential-correction loop ──────────────────────────────────
-    match run_differential_correction(
+    let dc_output = run_differential_correction(
         observations,
         &obs_fit_data,
         &equinoctial_elements,
         cache,
         jpl,
         diff_cor_config,
-    ) {
-        Ok(dc_output) => {
-            // ── Package the result ────────────────────────────────────────────────────
-            let normalised_rms = dc_output.normalised_rms;
-            Ok(FitOrbitResult::DifferentialCorrection((
-                dc_output.into(),
-                normalised_rms,
-            )))
-        }
-        Err(_) => Ok(initial_orbit),
-    }
+    )?;
+    let normalised_rms = dc_output.normalised_rms;
+    Ok(FitOrbitResult::DifferentialCorrection((
+        dc_output.into(),
+        normalised_rms,
+    )))
 }

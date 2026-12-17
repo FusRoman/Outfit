@@ -12,16 +12,20 @@
 //! 2. Call [`photom::observer::Observer::pvobs`] with the observation epoch and the
 //!    body-fixed cache to obtain the **geocentric position and velocity** in the
 //!    mean ecliptic J2000 frame.
-//! 3. Call [`photom::observer::Observer::helio_position`] with the JPL ephemeris to
-//!    add the geocentric Earth position and obtain the **heliocentric position**.
+//! 3. Call [`photom::observer::Observer::helio_position`] with the JPL ephemeris:
+//!    the geocentric vector is rotated to equatorial mean J2000 and added to the
+//!    heliocentric Earth position to obtain the **heliocentric position**.
 //! 4. Store the results in [`ObserverCentricCache`].
 //!
 //! # Coordinate system
 //!
-//! All output vectors are expressed in the **ecliptic mean J2000** reference frame:
+//! The output vectors are **not** all in the same frame:
 //!
-//! - positions in **AU**
-//! - velocities in **AU/day**
+//! - geocentric position and velocity: **ecliptic mean J2000**;
+//! - heliocentric position and velocity: **equatorial mean J2000**, the frame
+//!   of the line-of-sight unit vectors built from RA/Dec.
+//!
+//! Positions are in **AU**, velocities in **AU/day**.
 //!
 //! # Organisation
 //!
@@ -56,17 +60,17 @@ pub type ObserverGeocentricVelocity = Vector3<NotNan<f64>>;
 
 /// Heliocentric position of the observer at the epoch of an observation.
 ///
-/// This is the sum of the geocentric observer position and the geocentric
-/// position of the Earth's centre, both in the **ecliptic mean J2000** frame,
-/// in **AU**.
+/// This is the heliocentric position of the Earth's centre plus the geocentric
+/// observer position rotated from ecliptic to equatorial. Expressed in the
+/// **equatorial mean J2000** frame, in **AU**.
 /// Uses [`NotNan<f64>`] components to enforce NaN-safety at construction time.
 pub type ObserverHeliocentricPosition = Vector3<NotNan<f64>>;
 
 /// Heliocentric velocity of the observer at the epoch of an observation.
 ///
-/// This is the sum of the geocentric observer velocity and the geocentric
-/// velocity of the Earth's centre, both in the **ecliptic mean J2000** frame,
-/// in **AU/day**.
+/// This is the heliocentric velocity of the Earth's centre plus the geocentric
+/// observer velocity rotated from ecliptic to equatorial. Expressed in the
+/// **equatorial mean J2000** frame, in **AU/day**.
 /// Uses [`NotNan<f64>`] components to enforce NaN-safety at construction time.
 pub type ObserverHeliocentricVelocity = Vector3<NotNan<f64>>;
 
@@ -77,16 +81,19 @@ pub type ObserverHeliocentricVelocity = Vector3<NotNan<f64>>;
 /// [`CentricObserverCache`] corresponds to the *i*-th observation in the dataset
 /// (i.e., at `ObsIndex` *i*).
 ///
-/// All vectors are in the **ecliptic mean J2000** frame.
+/// Geocentric vectors are in the **ecliptic mean J2000** frame, heliocentric
+/// vectors in the **equatorial mean J2000** frame.
 #[derive(Debug)]
 pub struct ObserverCentricCache {
     /// Geocentric position of the observer at the observation epoch, in AU.
     pub geo_position: ObserverGeocentricPosition,
     /// Geocentric velocity of the observer at the observation epoch, in AU/day.
     pub geo_velocity: Option<ObserverGeocentricVelocity>,
-    /// Heliocentric position of the observer at the observation epoch, in AU.
+    /// Heliocentric position of the observer at the observation epoch, in AU
+    /// (equatorial mean J2000).
     pub helio_position: ObserverHeliocentricPosition,
-    /// Heliocentric velocity of the observer at the observation epoch, in AU/day.
+    /// Heliocentric velocity of the observer at the observation epoch, in AU/day
+    /// (equatorial mean J2000).
     pub helio_velocity: Option<ObserverHeliocentricVelocity>,
 }
 

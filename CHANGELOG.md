@@ -6,6 +6,47 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ### Breaking
 
+- **IOD module restructured around an `IODMethod` trait; Gauss is now one
+  method among others**
+  - New trait `initial_orbit_determination::IODMethod`, implemented by the
+    new `Gauss` struct. `FitIOD`, `FitLSQ`, `differential_correction` and the
+    new `PreparedDataset` accept any `M: IODMethod`, including methods
+    defined outside the crate.
+  - `IODParams` is removed. Its settings are split into shared sections
+    (`common::params::{DatasetPreparation, TripletSelection, MonteCarlo,
+    RmsWindow, OrbitFilter}`) and `gauss::GaussSolverParams`, composed in
+    `gauss::GaussParams`. Defaults and validation rules are unchanged.
+  - New modules: `initial_orbit_determination::{gauss, common, method,
+    prepared, api, prelude}`. Removed paths: `gauss_result` (now
+    `gauss::GaussResult`), `triplet_generation` (now `common::triplets`),
+    `obs_dataset_api` (now `api`).
+  - `FitOrbitResult` is `#[non_exhaustive]`: future IOD methods add
+    variants; `match` needs a wildcard arm.
+  - `generate_triplets` returns `ObsTriplet` values (data only); the noise
+    realizations (`realizations_iter`, `generate_noisy_realizations`) moved
+    from `GaussObs` to `ObsTriplet`.
+  - `GaussObs` is removed, and the solver steps it exposed (`gauss_prelim`,
+    `coeff_eight_poly`, `solve_8poly`, `accept_root`, `gibbs_correction`,
+    `pos_and_vel_correction`, …) are now internal. To solve one triplet, build
+    an `ObsTriplet` (`ObsTriplet::new`) and call `Gauss::solve_all` (every
+    admissible solution) or `TripletIODMethod::solve_triplet` (the selected
+    one).
+  - Numerical results are bit-for-bit identical to the previous version.
+  - Migration:
+
+    | Before | After |
+    |---|---|
+    | `IODParams::builder()…build()?` | `Gauss::builder()…build()?` (same setters) |
+    | `IODParams::default()` | `Gauss::default()` |
+    | `params.max_triplets` | `gauss.params().triplets.max_triplets` (see the sections) |
+    | `params.gap_max` | `gauss.params().preparation.gap_max` |
+    | `ds.fit_iod(traj, &jpl, &ut1, &params, model, rng)` | `ds.fit_iod(traj, &gauss, &jpl, &ut1, model, rng)` |
+    | `ds.fit_full_iod(&jpl, &ut1, &params, model, rng)` | `ds.fit_full_iod(&gauss, &jpl, &ut1, model, rng)` |
+    | `ds.fit_full_iod_parallel(&jpl, &ut1, &params, model, rng)` | `ds.fit_full_iod_parallel(&gauss, &jpl, &ut1, model, rng)` |
+    | `ds.fit_lsq(&jpl, &ut1, model, &params, …)` | `ds.fit_lsq(&jpl, &ut1, model, &gauss, …)` |
+    | `GaussObs::with_observer_position(idx, ra, dec, t, pos).prelim_orbit(&params)` | `gauss.solve_triplet(&ObsTriplet::new(idx, ra, dec, t, pos))` |
+    | `gauss_obs.prelim_orbit_all(&params)` | `gauss.solve_all(&triplet)` |
+
 - **`UniversalPropagResult.psy` renamed to `universal_anomaly`**
   - Same value (the universal anomaly ψ, in AU^½), now under the name used by
     `UniversalKeplerSolution`. Migration: replace `result.psy` with
@@ -23,7 +64,87 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
   - The warm-start argument of `velocity_correction_with_guess` is renamed
     `psi_guess` (it was `chi_guess`); positional calls are unaffected.
 
+- **A failed differential correction is reported as an error**
+  - `differential_correction` used to return the starting IOD orbit, as
+    `Ok(FitOrbitResult::IODGauss(…))`, when the correction failed
+    (divergence, bizarre orbit, singular normal matrix…): a failure looked
+    like a success, with the IOD orbit and no covariance. It now returns the
+    error of `run_differential_correction`.
+  - `FitLSQ::fit_lsq` therefore stores `Err(…)` for such a trajectory
+    instead of its IOD orbit; a successful entry is always a
+    `FitOrbitResult::DifferentialCorrection`.
+  - Migration: a caller that wants the IOD orbit as a fallback keeps it
+    (`FitIOD`, `PreparedDataset::fit`) and uses it when the correction
+    returns `Err`.
+- **`DifferentialCorrectionOutput` has new `status` and `method` fields**
+  (see *Added*); a struct literal of this type must set them.
+- **`DifferentialCorrectionConfig` has a new `levenberg_marquardt` field**
+  (see *Added*). A configuration written as a struct literal without
+  `..Default::default()` must set it; `None` keeps the previous behaviour.
+- **New `OutfitError::ObservationPredictionFailed { mjd_tt, cause }`
+  variant** (see *Fixed*). `OutfitError` is not `#[non_exhaustive]`: an
+  exhaustive `match` on it needs a new arm.
+
 ### Added
+
+- **Run status of the differential correction**
+  - New `DifferentialCorrectionStatus`, in
+    `DifferentialCorrectionOutput::status`: `Converged`, `Stagnated`
+    (the RMS stopped improving before the correction became negligible),
+    `IterationLimit` (`max_newton_iterations` spent) or `SelectionNotStable`
+    (outlier selection still changing after `max_outlier_rejection_passes`).
+    `run_differential_correction` returns an orbit in all four cases; only
+    `Converged` guarantees a converged least-squares solution.
+  - `DifferentialCorrectionStatus::is_converged`; the type is re-exported at
+    the crate root.
+
+- **Levenberg–Marquardt fallback of the differential correction**
+  - On arcs of a few nights the normal matrix is nearly singular (condition
+    numbers of 10¹³ and more). The full Gauss–Newton step then overshoots
+    along the poorly determined direction, even from a Gauss orbit that
+    already fits as well as the MPC one (RMS from 0.3 to several thousands
+    after one step). The step halving brings it back, but the next
+    iteration starts again from a full step, and the fit cycles until it
+    fails. The partial derivatives are not at fault: they agree with finite
+    differences to 10⁻⁴.
+  - When the Gauss–Newton correction fails with
+    `DifferentialCorrectionDiverged` or `BizarreOrbit`,
+    `run_differential_correction` now starts again from the initial orbit
+    with a Levenberg–Marquardt minimisation (MINPACK `lmder`, from the
+    `levenberg-marquardt` crate), followed by the same outlier-rejection
+    passes. The covariance, residuals and RMS are evaluated at its minimum.
+    If the fallback fails too, the Gauss–Newton error is returned.
+  - New module `differential_orbit_correction::levenberg_marquardt`; new
+    `LevenbergMarquardtConfig` (`ftol` 10⁻³, `xtol` 10⁻¹⁰, `patience` 100)
+    in `DifferentialCorrectionConfig::levenberg_marquardt`, enabled by
+    default; new `DifferentialCorrectionMethod` (`GaussNewton`,
+    `LevenbergMarquardt`) in `DifferentialCorrectionOutput::method`. For the
+    fallback, `total_newton_iterations` counts residual evaluations.
+  - Restarting the Gauss–Newton correction from the Levenberg–Marquardt
+    minimum was tried and fails in 189 of 191 cases: the minimum is final.
+  - A fit that the Gauss–Newton correction completes is unchanged bit for
+    bit. On the same ~2 300 MPC arcs as the step control below, the share of
+    corrections ending on an orbit compatible with the MPC orbit went from
+    2.0 % to 25.5 % (1-day arcs), 87.5 % to 95.8 % (3 days), 91.5 % to
+    96.8 % (7 days), 94.5 % to 94.9 % (14 days) and 90.9 % to 91.1 %
+    (30 days), without losing any; from 3 days on, every correction now
+    returns an orbit. The fallback took a median of 12 ms and 14 residual
+    evaluations.
+  - New tests: `test_diff_cor_levenberg_marquardt_fallback` (the fallback
+    recovers the short arc of 33803 without step control, to the same orbit
+    as the Gauss–Newton fit), and unit tests of the whitening of the
+    residuals.
+
+- **Layered IOD API**
+  - `PreparedDataset`: prepare a dataset once (error model, batch
+    correction, cache, base seed), then fit with `fit`, `fit_with_rng`,
+    `fit_iter` (streaming) or `par_fit_iter` (`parallel` feature). Results
+    are identical to `FitIOD`.
+  - Public building blocks: `ObsTriplet::new`, `generate_triplets`,
+    `extract_errors`, `select_rms_interval`, `score_orbit`,
+    `TripletIODMethod` and `estimate_best_orbit_over_triplets` (the shared
+    best-orbit search), `Gauss::solve_triplet` and `Gauss::solve_all`.
+  - `initial_orbit_determination::prelude` exports all three levels.
 
 - **Analytical state transition matrix of the two-body problem**
   - New `kepler::propagate_universal_with_stm`: propagates a Cartesian state
@@ -41,6 +162,101 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
     `propagate_universal_with_position_partials/scenarios`.
 
 ### Changed
+
+- **Adaptive Monte Carlo in the Gauss IOD: noisy copies are skipped when a
+  measured triplet is already good**
+  - `estimate_best_orbit_over_triplets` used to solve every triplet followed
+    by its `n_noise_realizations` noisy copies. It now solves all the
+    measured triplets first; if the best normalised RMS is below the new
+    threshold, the noisy copies are not tried.
+  - New field `MonteCarlo::skip_noise_below_rms` (setter
+    `GaussBuilder::skip_noise_below_rms`), default `1.0`, must be `>= 0`. A
+    code that builds `MonteCarlo` as a struct literal without
+    `..Default::default()` must add it. `0` restores the previous behaviour,
+    with bit-for-bit identical results (the noise is drawn in the same
+    order).
+  - On 10 000 synthetic LSST seeds of 2-3 tracklets (16 threads), solves per
+    seed went from 184 to 110 and the throughput from 3 448 to 6 218 seeds/s
+    (x1.8). The share of true seeds with RMS < 1 is unchanged (94.3 %). 12 %
+    of the true seeds keep the orbit without noise, slightly worse (median
+    RMS x1.10, still < 1).
+  - On the validation pilot (2 342 MPC trajectories, IOD and differential
+    correction), the rate of good orbits is identical at every arc length
+    (1 to 30 d), no trajectory changes category, and the run is 17 % shorter.
+  - Migration: `.skip_noise_below_rms(0.0)` to get the previous results
+    exactly.
+
+- **Fewer heap allocations in the Gauss IOD hot path**
+  - `velocity_correction_with_guess` and `to_equinoctial_for_ephemeris` built
+    their error (`VelocityCorrectionError(String)`, `InvalidConversion`) with
+    `ok_or`, so a `String` was allocated and freed on every call, even on
+    success. They now use `ok_or_else`. `HorizonRecord::interpolate` keeps its
+    three Chebyshev bases in a `SmallVec<[f64; 32]>`, on the stack for DE
+    files (DE440: at most 14 coefficients).
+  - On 10 000 synthetic LSST seeds of 2-3 tracklets (default settings),
+    allocation calls went from 70.1 M to 3.1 M (about 7 000 to 310 per seed,
+    the rest mostly from loading) and the sequential time from 2 591 to about
+    2 500 µs per seed (-3 to -4 %). Results are bit-for-bit identical (same
+    CSV for the 10 000 seeds). No API change.
+
+- **Step control in the differential correction: short arcs no longer fail
+  as "diverged"**
+  - On an arc of a few days the region of good fits is a curved valley. From
+    a Gauss orbit, the first full Newton step often goes the right way along
+    the valley but leaves its floor: the normalised RMS jumps (×19 on a
+    7-day arc), then the next step comes back to the floor further along.
+    The correction used to stop at once on any jump of
+    `rms_divergence_ratio` (1.5) or more, and on any step landing on an
+    orbit outside `orbital_limits`.
+  - A jump is now first accepted on probation (watchdog technique): if,
+    within `max_uphill_steps` points, the RMS comes back below the threshold
+    measured from the point before the jump, the fit goes on. Otherwise, and
+    for a step landing on a bizarre orbit, the step is halved from the last
+    accepted point, at most `max_step_halvings` times. Only then are
+    `DifferentialCorrectionDiverged` and `BizarreOrbit` returned.
+  - New fields of `DifferentialCorrectionConfig`: `max_uphill_steps`
+    (default 3) and `max_step_halvings` (default 5). Setting both to 0
+    restores the previous behaviour. A configuration written as a struct
+    literal without `..Default::default()` must add them.
+  - A fit whose RMS never jumps is unchanged bit for bit; all oracles are
+    unchanged. On ~2 300 MPC arcs of 500 numbered asteroids (N-body,
+    FCCT14 weights), the share of corrections reaching an orbit compatible
+    with the MPC orbit went from 0.5 % to 87.5 % (3-day arcs), 8.3 % to
+    91.5 % (7 days), 35.2 % to 94.5 % (14 days) and 74.2 % to 90.9 %
+    (30 days).
+  - New test `test_diff_cor_short_arc_step_control` on a 6-day arc of 33803
+    (`tests/data/33803_short_arc.obs`, a subset of `33803.obs`), plus unit
+    tests of the step halving.
+
+- **Test fixtures use the default differential-correction settings**
+  - `rms_divergence_ratio` was forced to 10 in the fixtures of
+    `test_diff_cor`, `test_ephemeris` and `test_iod_nbody_anise`, to let the
+    fit of 8467 through. 8467 now converges with the default ratio (1.5),
+    with or without step control, so the override is removed. All oracles
+    still hold.
+
+- **Gauss correction uses the light-time corrected intervals**
+  - Each position of the Gauss correction is where the object was when the
+    light left it, at $t_i - \rho_i / c$. The correction now spaces the
+    positions by the intervals between these emission epochs, recomputed at
+    each iteration, instead of the intervals between the observation epochs
+    (the OrbFit convention). The change of distance between the
+    observations (35 s of light time on the 2015 AB triplets) no longer
+    biases the orbit.
+  - On noise-free synthetic triplets the state is recovered to 1e-10
+    (relative) instead of 1e-4, and the correction fails on 3 bound orbits
+    out of 2000 instead of 85. On noise-free observations computed from the
+    differential-correction orbit of 2015 AB, the semi-major axis is
+    recovered to 2e-8 AU instead of 2.5e-4 AU.
+  - Gauss orbits now differ from those of OrbFit, by about 1e-4 in relative
+    terms. The IOD RMS of the test fixtures fell (33803: 19.1 to 2.1; 8467:
+    0.58 to 0.37; 2015 AB: 68.9 to 65.3); the best triplets changed, and
+    with them the reference epochs of the IOD and differential-correction
+    orbits. All Gauss and differential-correction oracles are regenerated.
+    One setting got worse: the best-orbit quality of a 2015 AB unit test
+    went from 225.9 to 2779. There the noise moves the Gauss orbits by about
+    -6e-4 AU in semi-major axis and the old bias (+2.5e-4 AU) happened to
+    cancel part of it.
 
 - `propagate_universal` now delegates to an internal
   `propagate_universal_detailed`, which also exposes the intermediate
@@ -71,6 +287,93 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ### Fixed
 
+- **The differential correction no longer drops observations it cannot
+  predict**
+  - When the propagation to an active observation failed (N-body integrator
+    error, light-time iteration not converging…), `single_iteration`
+    printed "Observation skipped" on stderr and went on without it. The
+    normal equations, the RMS and the covariance were then computed on
+    fewer observations than reported as active, and two iterations could
+    be compared on different sets of observations: an orbit could look
+    better only because it lost its worst residuals.
+  - `single_iteration` now returns
+    `OutfitError::ObservationPredictionFailed { mjd_tt, cause }` for the
+    first active observation it cannot predict.
+  - In the Gauss–Newton loop this error at a trial point is handled like a
+    rejected jump: the step is halved from the last accepted point (same
+    `max_step_halvings` budget). At the starting orbit there is nothing to
+    go back to, and the error is returned to the caller.
+  - The Levenberg–Marquardt fallback treats such a trial point like an
+    unevaluable one (penalised residuals, so MINPACK shrinks its step).
+  - A fit where every observation is predicted is unchanged bit for bit;
+    all oracles are unchanged. New tests
+    `test_unpredictable_observation_fails_the_iteration` and
+    `test_unpredictable_starting_orbit_is_reported`.
+
+- **Wrong frame in the documentation of the observer cache**
+  - `OutfitCache::get_helio_position`, `ObserverHeliocentricPosition`,
+    `ObserverHeliocentricVelocity` and the `helio_*` fields of
+    `ObserverCentricCache` were documented in ecliptic mean J2000. They are in
+    **equatorial** mean J2000 (the geocentric vectors are ecliptic). Only the
+    documentation changes: the code already used them as equatorial.
+
+- **Wrong Earth position with the built-in NAIF ephemeris backend**
+  - With a `naif:` source, `JPLEphem::earth_ephemeris` returned the
+    Earth–Moon barycenter relative to the Solar System Barycenter instead of
+    the Earth relative to the Sun. Every observer position was ~0.005 AU off
+    (Sun–barycenter offset, plus ~4 700 km Earth–barycenter offset), which
+    gave residuals of hundreds of arcseconds and made differential
+    corrections fail. The `horizon:` and ANISE backends were not affected.
+  - The NAIF branch now chains the kernel segments
+    (Earth–Moon barycenter / SSB + Earth / Earth–Moon barycenter − Sun / SSB)
+    and agrees with the Horizon backend to better than 1e-9 AU. The velocity
+    is now only returned when requested, as on the other backends.
+- **Gauss correction could return an orbit at epoch MJD 0**
+  - When no iteration of the Gauss correction loop succeeded, the loop still
+    returned a "corrected" state: the preliminary positions and velocity with
+    an epoch of `0.0`. That orbit was preferred over the valid preliminary
+    one.
+  - The correction now fails in that case, and the preliminary orbit is
+    kept.
+- **Gauss solver hung on a triplet with equal epochs or non-finite inputs**
+  - Two equal epochs (or a NaN or infinite angle, epoch or observer
+    position) made the coefficients of the degree-8 polynomial NaN, and the
+    initial guess of the Aberth root finder then looped forever. The
+    trajectory pipeline already discards such triplets, but a triplet built
+    directly (`ObsTriplet::new`, then `Gauss::solve_triplet` or
+    `Gauss::solve_all`) could block the caller.
+  - Such a triplet now fails with `OutfitError::GaussPrelimOrbitFailed`, and
+    the root finder rejects non-finite coefficients with
+    `OutfitError::PolynomialRootFindingFailed`.
+- **IOD scoring of observations near RA = 0**
+  - The RA residual of the IOD score was only reduced when larger than π:
+    a measured RA just above 0 against a computed RA just below 2π gave a
+    residual of nearly 2π, so a good candidate could be ranked as the worst.
+  - The difference is now reduced on both sides. Results are unchanged
+    whenever the old reduction was already right.
+- **IOD score under-weighted the RA residuals by cos²δ**
+  - `ra_error` is the uncertainty on the RA coordinate (the on-sky error
+    divided by cos δ, photom convention), but the IOD score also multiplied
+    the RA residual by cos δ. RA residuals now weigh `(Δα / σα)²`, as in the
+    differential correction.
+  - IOD RMS values change (oracles regenerated: +0.5 to +3 % on the test
+    fixtures); the selected orbits of the fixtures are unchanged.
+- **Non-converged Gauss correction reported as a corrected orbit**
+  - When the correction loop exhausted `newton_max_it` without reaching
+    `newton_eps`, its last iterate was returned as `CorrectedOrbit`. The
+    correction must now converge; otherwise the preliminary orbit is kept.
+- **Test data and examples fed degrees as radians**
+  - `tests/data/test_data_traj_str.parquet` stores RA and Dec in degrees,
+    while photom expects radians. `test_iod_from_polars` and the
+    `fit_iod_parallel`, `run_full_iod` and `run_full_iod_parallel` examples
+    now convert them; the `test_iod_from_polars` oracle is regenerated (one
+    single-night trajectory now has no viable Gauss orbit and is tested as
+    such, and a three-night trajectory replaces a failing one).
+- **One unscorable candidate stopped the whole IOD search**
+  - A candidate orbit without an equinoctial form (parabolic, for example)
+    made the search for the trajectory return an error immediately.
+  - Such a candidate is now skipped and recorded as the last error, like a
+    failed solve.
 - **Universal propagation panicked on a non-finite initial state**
   - A NaN in the position, velocity or epochs gave a NaN `alpha`, which was
     classified as parabolic; the parabolic preliminary solver then panicked

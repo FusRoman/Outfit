@@ -122,11 +122,12 @@ pub fn velocity_correction_with_guess(
     reject_if_angular_momentum_is_degenerate(x2, v2)?;
 
     // Step 1: validate eccentricity and perihelion bounds.
-    let (_, eccentricity, _, _) = eccentricity_control(x2, v2, peri_max, ecc_max).ok_or(
-        OutfitError::VelocityCorrectionError(
-            "Eccentricity control rejected the candidate orbit".into(),
-        ),
-    )?;
+    let (_, eccentricity, _, _) =
+        eccentricity_control(x2, v2, peri_max, ecc_max).ok_or_else(|| {
+            OutfitError::VelocityCorrectionError(
+                "Eccentricity control rejected the candidate orbit".into(),
+            )
+        })?;
 
     // Step 2: solve the universal Kepler equation from the state at t2
     // (with optional warm-start).

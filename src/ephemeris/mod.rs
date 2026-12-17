@@ -292,10 +292,8 @@ impl OrbitalElements {
     /// Convert `self` to [`crate::EquinoctialElements`] for use in ephemeris
     /// computation.
     fn to_equinoctial_for_ephemeris(&self) -> Result<EquinoctialElements, OutfitError> {
-        self.to_equinoctial()?
-            .as_equinoctial()
-            .ok_or(OutfitError::InvalidConversion(
-                "Conversion to equinoctial elements failed".to_string(),
-            ))
+        self.to_equinoctial()?.as_equinoctial().ok_or_else(|| {
+            OutfitError::InvalidConversion("Conversion to equinoctial elements failed".to_string())
+        })
     }
 }

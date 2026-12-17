@@ -31,7 +31,7 @@ use outfit::orbit_type::{
 };
 use outfit::{
     propagator::{NBodyConfig, PropagatorKind},
-    DifferentialCorrectionConfig, FitIOD, FitLSQ, IODParams, JPLEphem,
+    DifferentialCorrectionConfig, FitIOD, FitLSQ, Gauss, JPLEphem,
 };
 use photom::TrajId;
 use photom::{observation_dataset::ObsDataset, observer::error_model::ObsErrorModel};
@@ -69,6 +69,17 @@ const ANISE_ORACLE_TOL: f64 = 1e-10;
 /// numerical change, which shows up at `>= 1e-9` relative.
 const ANISE_ORACLE_RMS_MAX_RELATIVE: f64 = 1e-9;
 
+// The RMS oracles below (ANISE and Horizon) were regenerated when the IOD
+// score stopped weighting the RA residual by cos²δ (`ra_error` is already the
+// error on the RA coordinate). The fitted elements did not change.
+//
+// All the oracles below were regenerated again when the Gauss correction
+// started spacing the positions by their emission epochs t_i - rho_i / c
+// instead of the observation epochs: the Gauss orbits changed, and the best
+// triplets got other central observations, hence other reference epochs for
+// the differential corrections too. The Horizon values are those of
+// `test_gauss_iod.rs` and `test_diff_cor.rs`.
+
 fn load_anise_ephem() -> JPLEphem {
     let source: EphemFileSource = "naif:DE440"
         .try_into()
@@ -76,7 +87,7 @@ fn load_anise_ephem() -> JPLEphem {
     JPLEphem::from_anise(source).expect("failed to load the DE440 ephemeris through ANISE")
 }
 
-fn build_test_fixtures() -> (JPLEphem, Ut1Provider, ObsDataset, IODParams) {
+fn build_test_fixtures() -> (JPLEphem, Ut1Provider, ObsDataset, Gauss) {
     let ut1_provider = common::load_ut1();
 
     let jpl_ephem = load_anise_ephem();
@@ -90,7 +101,7 @@ fn build_test_fixtures() -> (JPLEphem, Ut1Provider, ObsDataset, IODParams) {
         panic!("Failed to load observation datasets: {errors:?}");
     }
 
-    let iod_params = IODParams::builder()
+    let gauss = Gauss::builder()
         .n_noise_realizations(10)
         .noise_scale(1.1)
         .max_obs_for_triplets(130)
@@ -98,7 +109,7 @@ fn build_test_fixtures() -> (JPLEphem, Ut1Provider, ObsDataset, IODParams) {
         .build()
         .unwrap();
 
-    (jpl_ephem, ut1_provider, obs_dataset, iod_params)
+    (jpl_ephem, ut1_provider, obs_dataset, gauss)
 }
 
 /// Compare two Keplerian element sets component-wise, each within `tol`.
@@ -123,13 +134,13 @@ fn equinoctial_close(a: &EquinoctialElements, b: &EquinoctialElements, tol: f64)
 
 #[test]
 fn gauss_iod_anise_matches_horizon_within_tolerance() {
-    let (jpl_ephem, ut1_provider, obs_dataset, iod_params) = build_test_fixtures();
+    let (jpl_ephem, ut1_provider, obs_dataset, gauss) = build_test_fixtures();
 
     let mut full_orbit = obs_dataset
         .fit_full_iod(
+            &gauss,
             &jpl_ephem,
             &ut1_provider,
-            &iod_params,
             ObsErrorModel::FCCT14,
             &mut StdRng::seed_from_u64(42),
         )
@@ -146,13 +157,13 @@ fn gauss_iod_anise_matches_horizon_within_tolerance() {
         };
 
         let anise_oracle = KeplerianElements {
-            reference_epoch: 57049.268453737495,
-            semi_major_axis: 1.8017408423118428,
-            eccentricity: 0.28356259655071014,
-            inclination: 0.20268281960979084,
-            ascending_node_longitude: 0.007951790269222075,
-            periapsis_argument: 1.2450647682683862,
-            mean_anomaly: 0.4408048750959563,
+            reference_epoch: 57049.22904513925,
+            semi_major_axis: 1.8017408798603654,
+            eccentricity: 0.2835587920119004,
+            inclination: 0.20266403165056868,
+            ascending_node_longitude: 0.007959394362626401,
+            periapsis_argument: 1.245375350421128,
+            mean_anomaly: 0.4403463763355935,
         };
         assert!(
             keplerian_close(anise, &anise_oracle, ANISE_ORACLE_TOL),
@@ -160,18 +171,18 @@ fn gauss_iod_anise_matches_horizon_within_tolerance() {
         );
         assert_relative_eq!(
             best_orbit.orbit_quality(),
-            66.95944973166038,
+            65.27987123185629,
             max_relative = ANISE_ORACLE_RMS_MAX_RELATIVE
         );
 
         let horizon_oracle = KeplerianElements {
-            reference_epoch: 57049.2684537375,
-            semi_major_axis: 1.8017408357435853,
-            eccentricity: 0.2835625947849,
-            inclination: 0.20268281899795498,
-            ascending_node_longitude: 0.007951791820480579,
-            periapsis_argument: 1.2450647642589465,
-            mean_anomaly: 0.44080487866260754,
+            reference_epoch: 57049.229045139255,
+            semi_major_axis: 1.8017408732527198,
+            eccentricity: 0.2835587902379434,
+            inclination: 0.20266403103412298,
+            ascending_node_longitude: 0.007959395931132054,
+            periapsis_argument: 1.2453753463668755,
+            mean_anomaly: 0.44034637992711356,
         };
         assert!(
             keplerian_close(anise, &horizon_oracle, CROSS_BACKEND_ELEMENT_TOL),
@@ -181,7 +192,7 @@ fn gauss_iod_anise_matches_horizon_within_tolerance() {
         );
         assert_relative_eq!(
             best_orbit.orbit_quality(),
-            66.97479294218962,
+            65.27076884779036,
             max_relative = CROSS_BACKEND_RMS_MAX_RELATIVE
         );
     }
@@ -197,13 +208,13 @@ fn gauss_iod_anise_matches_horizon_within_tolerance() {
         };
 
         let anise_oracle = KeplerianElements {
-            reference_epoch: 60672.24436171338,
-            semi_major_axis: 3.21993810149364,
-            eccentricity: 0.06241921076854475,
-            inclination: 0.1829771029369501,
-            ascending_node_longitude: 0.030775929741664803,
-            periapsis_argument: 1.9053705337497218,
-            mean_anomaly: 4.980622874254081,
+            reference_epoch: 60672.24111257211,
+            semi_major_axis: 3.2119564742709734,
+            eccentricity: 0.059725616264748864,
+            inclination: 0.18310118353823815,
+            ascending_node_longitude: 0.03121198640286321,
+            periapsis_argument: 1.9318732506875014,
+            mean_anomaly: 4.949051483418993,
         };
         assert!(
             keplerian_close(anise, &anise_oracle, ANISE_ORACLE_TOL),
@@ -211,18 +222,18 @@ fn gauss_iod_anise_matches_horizon_within_tolerance() {
         );
         assert_relative_eq!(
             best_orbit.orbit_quality(),
-            0.573955816728879,
+            0.3684399863152315,
             max_relative = ANISE_ORACLE_RMS_MAX_RELATIVE
         );
 
         let horizon_oracle = KeplerianElements {
-            reference_epoch: 60672.2443617134,
-            semi_major_axis: 3.2199380906766213,
-            eccentricity: 0.062419209987893194,
-            inclination: 0.1829771029880662,
-            ascending_node_longitude: 0.030775930195269436,
-            periapsis_argument: 1.9053705720361855,
-            mean_anomaly: 4.980622835162594,
+            reference_epoch: 60672.24111257213,
+            semi_major_axis: 3.2119564635279123,
+            eccentricity: 0.059725615558759645,
+            inclination: 0.18310118358938404,
+            ascending_node_longitude: 0.031211986856234362,
+            periapsis_argument: 1.9318732909635716,
+            mean_anomaly: 4.949051442345938,
         };
         assert!(
             keplerian_close(anise, &horizon_oracle, CROSS_BACKEND_ELEMENT_TOL),
@@ -232,7 +243,7 @@ fn gauss_iod_anise_matches_horizon_within_tolerance() {
         );
         assert_relative_eq!(
             best_orbit.orbit_quality(),
-            0.5739558188544629,
+            0.36843997926838434,
             max_relative = CROSS_BACKEND_RMS_MAX_RELATIVE
         );
     }
@@ -248,13 +259,13 @@ fn gauss_iod_anise_matches_horizon_within_tolerance() {
         };
 
         let anise_oracle = KeplerianElements {
-            reference_epoch: 60465.26777915684,
-            semi_major_axis: 2.1874982448122653,
-            eccentricity: 0.20256410090576477,
-            inclination: 0.119062454700882,
-            ascending_node_longitude: 3.091806419129525,
-            periapsis_argument: 2.4793250506410125,
-            mean_anomaly: 4.934465130925789,
+            reference_epoch: 60465.27575702651,
+            semi_major_axis: 2.190386750399316,
+            eccentricity: 0.20357450581164488,
+            inclination: 0.11900455110804899,
+            ascending_node_longitude: 3.09135784053435,
+            periapsis_argument: 2.4744662159445907,
+            mean_anomaly: 4.941935726329588,
         };
         assert!(
             keplerian_close(anise, &anise_oracle, ANISE_ORACLE_TOL),
@@ -262,18 +273,18 @@ fn gauss_iod_anise_matches_horizon_within_tolerance() {
         );
         assert_relative_eq!(
             best_orbit.orbit_quality(),
-            18.96454769335297,
+            2.116987303432365,
             max_relative = ANISE_ORACLE_RMS_MAX_RELATIVE
         );
 
         let horizon_oracle = KeplerianElements {
-            reference_epoch: 60465.26777915681,
-            semi_major_axis: 2.1874983806597665,
-            eccentricity: 0.2025641449546787,
-            inclination: 0.11906245182869549,
-            ascending_node_longitude: 3.091806395999626,
-            periapsis_argument: 2.479324830682491,
-            mean_anomaly: 4.934465465979427,
+            reference_epoch: 60465.27575702649,
+            semi_major_axis: 2.190386887126038,
+            eccentricity: 0.20357455026284021,
+            inclination: 0.11900454823183022,
+            ascending_node_longitude: 3.09135781735424,
+            periapsis_argument: 2.4744659978037937,
+            mean_anomaly: 4.941936059758809,
         };
         assert!(
             keplerian_close(anise, &horizon_oracle, CROSS_BACKEND_ELEMENT_TOL),
@@ -283,7 +294,7 @@ fn gauss_iod_anise_matches_horizon_within_tolerance() {
         );
         assert_relative_eq!(
             best_orbit.orbit_quality(),
-            18.96375448637929,
+            2.1162500892033385,
             max_relative = CROSS_BACKEND_RMS_MAX_RELATIVE
         );
     }
@@ -291,7 +302,7 @@ fn gauss_iod_anise_matches_horizon_within_tolerance() {
 
 #[test]
 fn nbody_diff_cor_anise_matches_horizon_within_tolerance() {
-    let (jpl_ephem, ut1_provider, obs_dataset, iod_params) = build_test_fixtures();
+    let (jpl_ephem, ut1_provider, obs_dataset, gauss) = build_test_fixtures();
 
     let nbody_config = NBodyConfig {
         perturbing_bodies: vec![
@@ -303,7 +314,6 @@ fn nbody_diff_cor_anise_matches_horizon_within_tolerance() {
         ..NBodyConfig::default()
     };
     let diff_cor_config = DifferentialCorrectionConfig {
-        rms_divergence_ratio: 10.0,
         propagator: PropagatorKind::NBody(nbody_config),
         ..DifferentialCorrectionConfig::default()
     };
@@ -313,7 +323,7 @@ fn nbody_diff_cor_anise_matches_horizon_within_tolerance() {
             &jpl_ephem,
             &ut1_provider,
             ObsErrorModel::FCCT14,
-            &iod_params,
+            &gauss,
             &diff_cor_config,
             None,
             &mut StdRng::seed_from_u64(42),
@@ -335,13 +345,13 @@ fn nbody_diff_cor_anise_matches_horizon_within_tolerance() {
         };
 
         let anise_oracle = EquinoctialElements {
-            reference_epoch: 60672.24436171338,
-            semi_major_axis: 3.2075709683436937,
-            eccentricity_sin_lon: 0.05358176603519123,
-            eccentricity_cos_lon: -0.02317371729767402,
-            tan_half_incl_sin_node: 0.0028881645399559106,
-            tan_half_incl_cos_node: 0.09179508428587994,
-            mean_longitude: 0.6266478295856174,
+            reference_epoch: 60672.24111257211,
+            semi_major_axis: 3.2075709444546137,
+            eccentricity_sin_lon: 0.05358176048162065,
+            eccentricity_cos_lon: -0.023173722358597784,
+            tan_half_incl_sin_node: 0.002888164761192718,
+            tan_half_incl_cos_node: 0.09179508468039006,
+            mean_longitude: 0.6266380961405548,
         };
         assert!(
             equinoctial_close(anise, &anise_oracle, ANISE_ORACLE_TOL),
@@ -349,18 +359,18 @@ fn nbody_diff_cor_anise_matches_horizon_within_tolerance() {
         );
         assert_relative_eq!(
             orbit.orbit_quality(),
-            0.3450677515674698,
+            0.3450677515653236,
             max_relative = ANISE_ORACLE_RMS_MAX_RELATIVE
         );
 
         let horizon_oracle = EquinoctialElements {
-            reference_epoch: 60672.2443617134,
-            semi_major_axis: 3.207570962866833,
-            eccentricity_sin_lon: 0.05358176605779368,
-            eccentricity_cos_lon: -0.02317371872117522,
-            tan_half_incl_sin_node: 0.0028881645534142926,
-            tan_half_incl_cos_node: 0.09179508427372225,
-            mean_longitude: 0.6266478312948931,
+            reference_epoch: 60672.24111257213,
+            semi_major_axis: 3.2075709389777534,
+            eccentricity_sin_lon: 0.05358176050422315,
+            eccentricity_cos_lon: -0.023173723782099843,
+            tan_half_incl_sin_node: 0.002888164774651333,
+            tan_half_incl_cos_node: 0.09179508466823284,
+            mean_longitude: 0.6266380978498057,
         };
         assert!(
             equinoctial_close(anise, &horizon_oracle, CROSS_BACKEND_ELEMENT_TOL),
@@ -370,7 +380,7 @@ fn nbody_diff_cor_anise_matches_horizon_within_tolerance() {
         );
         assert_relative_eq!(
             orbit.orbit_quality(),
-            0.3450677501261278,
+            0.3450677501283874,
             max_relative = CROSS_BACKEND_RMS_MAX_RELATIVE
         );
     }
@@ -390,13 +400,13 @@ fn nbody_diff_cor_anise_matches_horizon_within_tolerance() {
         };
 
         let anise_oracle = EquinoctialElements {
-            reference_epoch: 60465.26777915684,
-            semi_major_axis: 2.1907001018465193,
-            eccentricity_sin_lon: -0.13400272345657235,
-            eccentricity_cos_lon: 0.1533800919526226,
-            tan_half_incl_sin_node: 0.00299852385162194,
-            tan_half_incl_cos_node: -0.05948593474189323,
-            mean_longitude: 4.224751252995973,
+            reference_epoch: 60465.27575702651,
+            semi_major_axis: 2.1907001063045106,
+            eccentricity_sin_lon: -0.13400272324097207,
+            eccentricity_cos_lon: 0.15338008739022008,
+            tan_half_incl_sin_node: 0.0029985239943098813,
+            tan_half_incl_cos_node: -0.05948593456325637,
+            mean_longitude: 4.224793570543208,
         };
         assert!(
             equinoctial_close(anise, &anise_oracle, ANISE_ORACLE_TOL),
@@ -404,18 +414,18 @@ fn nbody_diff_cor_anise_matches_horizon_within_tolerance() {
         );
         assert_relative_eq!(
             orbit.orbit_quality(),
-            0.4087749465146215,
+            0.4087749465131195,
             max_relative = ANISE_ORACLE_RMS_MAX_RELATIVE
         );
 
         let horizon_oracle = EquinoctialElements {
-            reference_epoch: 60465.26777915681,
-            semi_major_axis: 2.1907001009003797,
-            eccentricity_sin_lon: -0.13400272182064238,
-            eccentricity_cos_lon: 0.1533800913537971,
-            tan_half_incl_sin_node: 0.002998523845120412,
-            tan_half_incl_cos_node: -0.05948593480260023,
-            mean_longitude: 4.224751249408136,
+            reference_epoch: 60465.27575702649,
+            semi_major_axis: 2.1907001053583666,
+            eccentricity_sin_lon: -0.13400272160504278,
+            eccentricity_cos_lon: 0.15338008679139478,
+            tan_half_incl_sin_node: 0.0029985239878084218,
+            tan_half_incl_cos_node: -0.05948593462396307,
+            mean_longitude: 4.224793566955437,
         };
         assert!(
             equinoctial_close(anise, &horizon_oracle, CROSS_BACKEND_ELEMENT_TOL),
@@ -425,7 +435,7 @@ fn nbody_diff_cor_anise_matches_horizon_within_tolerance() {
         );
         assert_relative_eq!(
             orbit.orbit_quality(),
-            0.4087745379548085,
+            0.4087745379546376,
             max_relative = CROSS_BACKEND_RMS_MAX_RELATIVE
         );
     }
@@ -445,13 +455,13 @@ fn nbody_diff_cor_anise_matches_horizon_within_tolerance() {
         };
 
         let anise_oracle = EquinoctialElements {
-            reference_epoch: 57049.268453737495,
-            semi_major_axis: 1.8017539669836324,
-            eccentricity_sin_lon: 0.26939702489282963,
-            eccentricity_cos_lon: 0.08869492333524588,
-            tan_half_incl_sin_node: 0.0008307916904971963,
-            tan_half_incl_cos_node: 0.10167059708040227,
-            mean_longitude: 1.6936595604040177,
+            reference_epoch: 57049.22904513925,
+            semi_major_axis: 1.8017538953383356,
+            eccentricity_sin_lon: 0.26939699423879004,
+            eccentricity_cos_lon: 0.0886949176610067,
+            tan_half_incl_sin_node: 0.0008307934108925099,
+            tan_half_incl_cos_node: 0.10167059620949365,
+            mean_longitude: 1.6933792829614336,
         };
         assert!(
             equinoctial_close(anise, &anise_oracle, ANISE_ORACLE_TOL),
@@ -459,18 +469,18 @@ fn nbody_diff_cor_anise_matches_horizon_within_tolerance() {
         );
         assert_relative_eq!(
             orbit.orbit_quality(),
-            0.612805163417737,
+            0.6128051634058126,
             max_relative = ANISE_ORACLE_RMS_MAX_RELATIVE
         );
 
         let horizon_oracle = EquinoctialElements {
-            reference_epoch: 57049.2684537375,
-            semi_major_axis: 1.8017539671066376,
-            eccentricity_sin_lon: 0.26939702471014915,
-            eccentricity_cos_lon: 0.0886949242110166,
-            tan_half_incl_sin_node: 0.0008307916711973057,
-            tan_half_incl_cos_node: 0.1016705971606363,
-            mean_longitude: 1.6936595589339083,
+            reference_epoch: 57049.229045139255,
+            semi_major_axis: 1.801753895461351,
+            eccentricity_sin_lon: 0.2693969940561132,
+            eccentricity_cos_lon: 0.08869491853677851,
+            tan_half_incl_sin_node: 0.0008307933915925749,
+            tan_half_incl_cos_node: 0.10167059628972792,
+            mean_longitude: 1.6933792814913489,
         };
         assert!(
             equinoctial_close(anise, &horizon_oracle, CROSS_BACKEND_ELEMENT_TOL),
@@ -480,7 +490,7 @@ fn nbody_diff_cor_anise_matches_horizon_within_tolerance() {
         );
         assert_relative_eq!(
             orbit.orbit_quality(),
-            0.6128100688234707,
+            0.6128100688149761,
             max_relative = CROSS_BACKEND_RMS_MAX_RELATIVE
         );
     }

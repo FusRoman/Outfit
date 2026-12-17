@@ -293,6 +293,17 @@ pub enum OutfitError {
     #[error("N-body propagation failed: {0}")]
     NBodyPropagationFailed(String),
 
+    /// The position of the object at an active observation could not be
+    /// predicted from the orbit (propagation or light-time failure): the
+    /// residuals of that orbit cannot be computed.
+    #[error("Prediction of the observation at MJD {mjd_tt:.5} TT failed: {cause}")]
+    ObservationPredictionFailed {
+        /// Epoch of the observation (MJD, TT).
+        mjd_tt: f64,
+        /// The error of the propagation.
+        cause: String,
+    },
+
     #[error("{0}")]
     DegenerateState(String),
 
@@ -391,6 +402,16 @@ impl PartialEq for OutfitError {
             #[cfg(feature = "ephem-anise")]
             (AniseEphemerisError(a), AniseEphemerisError(b)) => a == b,
             (NBodyPropagationFailed(a), NBodyPropagationFailed(b)) => a == b,
+            (
+                ObservationPredictionFailed {
+                    mjd_tt: ta,
+                    cause: a,
+                },
+                ObservationPredictionFailed {
+                    mjd_tt: tb,
+                    cause: b,
+                },
+            ) => ta == tb && a == b,
 
             _ => false,
         }

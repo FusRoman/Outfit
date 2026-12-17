@@ -130,7 +130,14 @@ pub type IODRMS = f64;
 /// Type alias for the chi-squared value of a fit, used in differential correction.
 pub type Chi2 = f64;
 
+/// Result of an orbit fit for one trajectory.
+///
+/// One variant per IOD method, plus the differential correction. The enum is
+/// `#[non_exhaustive]`: new IOD methods add variants, so a `match` needs a
+/// wildcard arm. [`FitOrbitResult::orbital_elements`] and
+/// [`FitOrbitResult::orbit_quality`] work for every variant.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub enum FitOrbitResult {
     IODGauss((GaussResult, IODRMS)),
     DifferentialCorrection((OrbitalElements, Chi2)),
