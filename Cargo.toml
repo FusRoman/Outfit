@@ -89,14 +89,82 @@ ephem-anise = ["dep:anise"]
 parallel = ["photom/parallel", "dep:rayon"]
 serde = ["dep:serde"]
 
+# Examples live in theme sub-folders (see examples/README.md), so each one is
+# declared here.
+# --- Ephemerides (examples/ephem) ---
 [[example]]
-name = "fit_full_iod"
-path = "examples/run_full_iod.rs"
+name = "ephem_unified"
+path = "examples/ephem/01_unified.rs"
 
 [[example]]
-name = "fit_full_iod_parallel"
-path = "examples/run_full_iod_parallel.rs"
+name = "ephem_horizon"
+path = "examples/ephem/02_horizon.rs"
+required-features = ["ephem-builtin"]
+
+[[example]]
+name = "ephem_naif"
+path = "examples/ephem/03_naif.rs"
+required-features = ["ephem-builtin"]
+
+[[example]]
+name = "ephem_anise"
+path = "examples/ephem/04_anise.rs"
+required-features = ["ephem-anise"]
+
+# --- Initial orbit determination (examples/iod) ---
+[[example]]
+name = "iod_single_object"
+path = "examples/iod/01_single_object.rs"
+
+[[example]]
+name = "iod_many_objects"
+path = "examples/iod/02_many_objects.rs"
+
+[[example]]
+name = "iod_tune_gauss"
+path = "examples/iod/03_tune_gauss.rs"
+
+[[example]]
+name = "iod_parallel"
+path = "examples/iod/04_parallel.rs"
 required-features = ["parallel"]
+
+[[example]]
+name = "iod_prepared_stream"
+path = "examples/iod/05_prepared_stream.rs"
+
+[[example]]
+name = "iod_custom_observations"
+path = "examples/iod/06_custom_observations.rs"
+
+[[example]]
+name = "iod_triplets_and_roots"
+path = "examples/iod/07_triplets_and_roots.rs"
+
+[[example]]
+name = "iod_custom_scoring"
+path = "examples/iod/08_custom_scoring.rs"
+
+# --- Differential correction (examples/diffcor) ---
+[[example]]
+name = "diffcor_fit_lsq"
+path = "examples/diffcor/01_fit_lsq.rs"
+
+[[example]]
+name = "diffcor_iod_seed"
+path = "examples/diffcor/02_iod_seed.rs"
+
+[[example]]
+name = "diffcor_nbody"
+path = "examples/diffcor/03_nbody.rs"
+
+[[example]]
+name = "diffcor_from_any_orbit"
+path = "examples/diffcor/04_from_any_orbit.rs"
+
+[[example]]
+name = "diffcor_outliers"
+path = "examples/diffcor/05_outliers.rs"
 
 [[bench]]
 name = "propagate_universal"
@@ -134,31 +202,3 @@ strip = false
 [package.metadata.docs.rs]
 features = ["parallel", "ephem-anise"]
 rustdoc-args = ["--cfg", "docsrs"]
-
-[[example]]
-name = "ephem_horizon"
-path = "examples/ephem_horizon.rs"
-required-features = ["ephem-builtin"]
-
-[[example]]
-name = "ephem_naif"
-path = "examples/ephem_naif.rs"
-required-features = ["ephem-builtin"]
-
-[[example]]
-name = "ephem_anise"
-path = "examples/ephem_anise.rs"
-required-features = ["ephem-anise"]
-
-[[example]]
-name = "ephem_unified"
-path = "examples/ephem_unified.rs"
-
-[[example]]
-name = "fit_orbit_iod_then_diffcor"
-path = "examples/fit_orbit_iod_then_diffcor.rs"
-
-[[example]]
-name = "fit_iod_parallel"
-path = "examples/fit_iod_parallel.rs"
-required-features = ["parallel"]

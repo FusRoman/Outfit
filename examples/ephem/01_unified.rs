@@ -2,7 +2,7 @@
 //! [`JPLEphem::new`] / `TryFrom<&str>`, which picks the best available
 //! backend at compile time without the caller needing to know which one.
 //!
-//! Compare this with `ephem_horizon.rs`, `ephem_naif.rs`, `ephem_anise.rs`,
+//! Compare this with `02_horizon.rs`, `03_naif.rs` and `04_anise.rs`,
 //! which force one specific backend — useful to study or compare them, but
 //! not the entry point most applications should use.
 //!

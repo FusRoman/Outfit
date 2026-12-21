@@ -228,6 +228,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ### Changed
 
+- **`examples/` reorganised into three themed sub-folders of short tutorials**
+  - The examples were flat and uneven: `run_full_iod.rs` and
+    `run_full_iod_parallel.rs` were about 220 lines each, with a `match` over
+    every variant of `OutfitError`; `fit_iod_parallel.rs` and
+    `run_full_iod_parallel.rs` were redundant; levels 2 and 3 of the IOD API
+    (`PreparedDataset`, `generate_triplets`, `solve_all`, `score_orbit`) and
+    `differential_correction_from_elements` had no example.
+  - Each example is now a short step-by-step tutorial on one use case, indexed
+    in `examples/README.md` (linked from the README "Documentation" section):
+    `examples/ephem/` (the four former `ephem_*` files, moved),
+    `examples/iod/` (`iod_*`, levels 1 to 3 of the API) and
+    `examples/diffcor/` (`diffcor_*`). `Cargo.toml` declares each example
+    explicitly, as sub-folders are not auto-discovered.
+  - Migration (removed example names, for `cargo run --example`):
+    `fit_full_iod` becomes `iod_many_objects`; `fit_full_iod_parallel` and
+    `fit_iod_parallel` become `iod_parallel`; `fit_orbit_iod_then_diffcor`
+    becomes `diffcor_iod_seed` + `diffcor_nbody`. `ephem_unified`,
+    `ephem_horizon`, `ephem_naif` and `ephem_anise` keep their names.
+
 - **Adaptive Monte Carlo in the Gauss IOD: noisy copies are skipped when a
   measured triplet is already good**
   - `estimate_best_orbit_over_triplets` used to solve every triplet followed

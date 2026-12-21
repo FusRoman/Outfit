@@ -22,7 +22,7 @@ fn main() -> Result<(), OutfitError> {
     // The "naif:" token selects a NAIF SPK/DAF kernel rather than a legacy
     // Horizon binary. "DE440" is the JPL planetary ephemeris version; the
     // same token also works unchanged with the ANISE backend (see
-    // `ephem_anise.rs`) — only the reader parsing the bytes differs.
+    // `04_anise.rs`) — only the reader parsing the bytes differs.
     let source: EphemFileSource = "naif:DE440".try_into()?;
 
     // Step 2 — Build the ephemeris handle.

@@ -5,7 +5,7 @@
 <div align="center">
 <h1>Outfit</h1>
 
-A fast, safe, and modular Rust library for **orbit determination** of Solar System small bodies. Outfit focuses exclusively on **orbital dynamics and computation**: Gauss IOD, differential orbit correction, ephemeris generation, Keplerian propagation, reference frame transformations, and JPL ephemeris support. Observation I/O and data structures are provided by the companion crate [**photom**](https://crates.io/crates/photom).
+A fast, safe Rust library to compute the **orbits of asteroids and comets** from telescope observations.
 </div>
 
 <p align="center">
@@ -29,485 +29,211 @@ A fast, safe, and modular Rust library for **orbit determination** of Solar Syst
   </a>
 </p>
 
-> **Ecosystem split**  
-> Outfit v3 is a focused **orbital dynamics engine**. Everything related to observation loading (MPC 80-column, ADES XML, Parquet), observer management, and astrometric data structures now lives in the separate **[photom](https://crates.io/crates/photom)** crate. Outfit depends on `photom` and exposes the `FitIOD` trait that bridges photom's `ObsDataset` into the orbit fitting pipeline.
-
 ---
 
 ## Table of Contents
 
-- [Features](#features)
-- [Ecosystem: Outfit + photom](#ecosystem-outfit--photom)
-- [Installation](#installation)
-- [Quick Start](#quick-start)
-- [Initial Orbit Determination](#initial-orbit-determination)
-- [Differential Orbit Correction](#differential-orbit-correction)
-- [Uncertainty Propagation](#uncertainty-propagation)
-- [Ephemeris Generation](#ephemeris-generation)
-- [Cargo Feature Flags](#cargo-feature-flags)
-- [Performance & Reproducibility](#performance--reproducibility)
+- [What Outfit does](#what-outfit-does)
+- [What you can build with it](#what-you-can-build-with-it)
+- [Getting started](#getting-started)
+- [Examples](#examples)
+- [Capabilities](#capabilities)
+- [Cargo feature flags](#cargo-feature-flags)
+- [Performance and reproducibility](#performance-and-reproducibility)
+- [Documentation](#documentation)
 - [Roadmap](#roadmap)
-- [Contributing](#contributing)
 - [License](#license)
 - [Acknowledgements](#acknowledgements)
 
 ---
 
-## Features
+## What Outfit does
 
-- **Initial Orbit Determination (IOD)**
-  - **Gauss method** on observation triplets
-  - Iterative velocity correction with Lagrange coefficients
-  - Dynamic acceptability filters (perihelion, eccentricity, geometry)
-  - RMS evaluation on extended arcs
-- **Differential Orbit Correction**
-  - Iterative **Newton–Raphson least-squares** refinement of equinoctial elements
-  - Projection-based **outlier rejection** loop (chi-squared per observation)
-  - Covariance matrix estimation with posterior uncertainty rescaling
-  - Configurable free/fixed element mask (useful for short arcs)
-  - Stagnation and divergence detection with typed error variants
-  - `FitLSQ` trait: per-trajectory pipeline (IOD seed → differential correction) on any `ObsDataset`
-- **Ephemeris generation**
-  - Predict apparent sky positions `(RA, Dec)` and distances from any `OrbitalElements`
-  - Compute geometric quantities: **phase angle**, **solar elongation**, **radial velocity**, apparent angular rates
-  - Combined mode computes position and geometry in a single propagation
-  - Three generation modes per observer: `Single`, `Range` (uniform grid), `At` (arbitrary epoch list)
-  - Multiple observers in one typed `EphemerisRequest`; per-epoch errors collected without aborting the batch
-  - Choice of **two-body (Keplerian)** or **N-body (DOP853)** propagator; first- or second-order aberration correction
-- **Orbital elements**
-  - Classical **Keplerian elements**
-  - **Equinoctial elements** with conversions and two-body solver
-  - **Cometary elements**
-- **JPL ephemerides**
-  - Interface with **JPL DE440** (Horizons and NAIF/SPICE formats)
-- **Reference frames & preprocessing**
-  - Precession, nutation (IAU 1980), aberration, light-time correction
-  - Ecliptic ↔ equatorial conversions, RA/DEC parsing, time systems
-- **Observer geometry**
-  - Geocentric and heliocentric observer positions in AU, J2000
-- **Batch processing**
-  - Single-trajectory and full-dataset IOD via the `FitIOD` trait
-  - Full least-squares fitting for all trajectories via the `FitLSQ` trait
-  - Optional parallel batch execution with Rayon (`parallel` feature)
+You give Outfit the positions of a moving object on the sky (right ascension,
+declination, time and observatory of each measurement). Outfit gives you its
+orbit around the Sun, how well that orbit fits the observations, and where the
+object will be seen next.
+
+It works in three steps, each usable on its own:
+
+1. **Initial orbit determination (IOD).** From the observations alone, with no
+   prior knowledge of the object, the Gauss method finds a first orbit from
+   triplets of observations.
+2. **Differential correction.** A least-squares fit refines an orbit on *every*
+   observation, rejects outlying measurements, and gives the uncertainty of the
+   orbit (covariance matrix).
+3. **Ephemeris generation.** From any orbit, Outfit predicts where the object
+   appears on the sky for one or several observatories, with its distance,
+   phase angle, solar elongation and apparent motion.
+
+Underneath, Outfit reads the JPL planetary ephemerides (DE440 and others),
+handles reference frames, time scales and light-time corrections, and
+propagates orbits with either a fast two-body model or an N-body integrator
+that includes the planets and, optionally, the most massive main-belt
+asteroids.
+
+Observations are loaded with the companion crate
+[**photom**](https://crates.io/crates/photom), which reads MPC 80-column files,
+ADES XML, Parquet tables and LSST alerts.
 
 ---
 
-## Ecosystem: Outfit + photom
+## What you can build with it
 
-Outfit is one half of a two-crate pipeline:
-
-| Crate | Responsibility |
-|-------|---------------|
-| [**photom**](https://crates.io/crates/photom) | Observation I/O (MPC 80-col, ADES XML, Parquet), data structures (`ObsDataset`, `Observer`, error models), trajectory grouping |
-| **outfit** | Pure orbital computation: Gauss IOD, differential correction, ephemeris generation, Keplerian/equinoctial elements, JPL ephemerides, reference frames, residuals |
-
-A typical workflow:
-
-1. Use **photom** to load observations into an `ObsDataset`.
-2. Pick an IOD method (`Gauss`) and call **outfit**'s `FitIOD::fit_iod` / `FitIOD::fit_full_iod` for initial orbit determination, or `FitLSQ::fit_lsq` for a full least-squares fit.
-3. Inspect the returned `FitOrbitResult` values (`orbital_elements()`, `orbit_quality()`).
-4. Optionally, call `OrbitalElements::compute` with an `EphemerisRequest` to generate predicted positions.
+- **Survey pipelines.** Compute an orbit for every object detected in a night
+  of a survey (LSST, ZTF…), using every CPU core. On a 16-thread desktop
+  machine, Outfit fits the initial orbits of about 8 000 trajectories in under
+  half a second.
+- **Linking systems.** Check whether tracklets seen on different nights belong
+  to the same object: fit an orbit on the observations you put together, and
+  keep the combinations that fit.
+- **Orbit updates.** When new observations of a known object arrive, refine its
+  orbit from the previous one instead of starting from scratch.
+- **Follow-up planning.** Predict where and when an object will be visible from
+  your observatory, with the observing geometry (phase angle, elongation), to
+  schedule the next observations.
+- **Quality control.** Find the measurements that do not agree with the orbit
+  of their object (wrong star match, timing error) from their residuals.
+- **Research on orbit determination.** Inspect every root of the Gauss method,
+  replace its scoring with your own rule, or plug in a new IOD method: all the
+  building blocks are public.
 
 ---
 
-## Installation
+## Getting started
 
-Add Outfit and photom to your `Cargo.toml`:
+Add Outfit and photom to your `Cargo.toml`, with the photom features for the
+file formats you read:
 
-~~~toml
+```toml
 [dependencies]
-outfit = "3.0.0"
-photom = { version = "0.1.0", features = ["mpc_80_col"] }
-~~~
+outfit = "6.0"
+photom = { version = "1.0", features = ["mpc_80_col"] }  # also: "ades", "polars"
+```
 
-Enable optional features as needed:
+The first run downloads the JPL ephemeris file and the Earth orientation data,
+then keeps them in a local cache.
 
-~~~toml
-[dependencies]
-outfit  = "3.0.0"
-photom  = { version = "0.1.0", features = ["mpc_80_col", "ades", "polars"] }
-~~~
+Then follow the examples below, starting with
+[`iod/01_single_object.rs`](examples/iod/01_single_object.rs): it goes from an
+MPC observation file to an orbit in a few lines.
 
 ---
 
-## Quick Start
+## Examples
 
-### Single-trajectory IOD from an MPC 80-column file
+The [`examples/`](examples/README.md) folder holds short step-by-step tutorials,
+one use case per file. Run them from the root of the repository, for example:
 
-```rust,no_run
-use photom::observation_dataset::ObsDataset;
-use photom::observer::error_model::ObsErrorModel;
-use hifitime::ut1::Ut1Provider;
-use rand::{rngs::StdRng, SeedableRng};
-use outfit::jpl_ephem::{download_jpl_file::EphemFileSource, JPLEphem};
-use outfit::{FitIOD, Gauss};
-
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // Load observations (photom handles I/O).
-    let dataset = ObsDataset::from_mpc_80_col("tests/data/2015AB.obs")?;
-
-    // Load JPL DE440 ephemeris.
-    let jpl_source: EphemFileSource = "horizon:DE440".try_into()?;
-    let jpl = JPLEphem::new(&jpl_source)?;
-
-    // Earth orientation corrections.
-    let ut1 = Ut1Provider::download_from_jpl("latest_eop2.long")?;
-
-    // Choose and configure the IOD method.
-    let gauss = Gauss::builder()
-        .n_noise_realizations(10)
-        .max_obs_for_triplets(50)
-        .max_triplets(30)
-        .build()?;
-
-    let mut rng = StdRng::seed_from_u64(42);
-
-    // Run Gauss IOD — outfit does the orbital computation.
-    let best = dataset.fit_iod(
-        "K09R05F",
-        &gauss,
-        &jpl,
-        &ut1,
-        ObsErrorModel::FCCT14,
-        &mut rng,
-    )?;
-
-    println!("Best orbit: {:?}", best.orbital_elements());
-    println!("RMS: {:.6}", best.orbit_quality());
-    Ok(())
-}
+```bash
+cargo run --example iod_single_object
 ```
 
-### Batch IOD — all trajectories at once
-
-```rust,no_run
-use photom::observation_dataset::ObsDataset;
-use photom::observer::error_model::ObsErrorModel;
-use hifitime::ut1::Ut1Provider;
-use rand::{rngs::StdRng, SeedableRng};
-use outfit::jpl_ephem::{download_jpl_file::EphemFileSource, JPLEphem};
-use outfit::{FitIOD, FullOrbitResult, Gauss};
-
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let dataset = ObsDataset::from_mpc_80_col("tests/data/2015AB.obs")?;
-
-    let jpl_source: EphemFileSource = "horizon:DE440".try_into()?;
-    let jpl = JPLEphem::new(&jpl_source)?;
-    let ut1 = Ut1Provider::download_from_jpl("latest_eop2.long")?;
-
-    let gauss = Gauss::builder()
-        .n_noise_realizations(10)
-        .max_obs_for_triplets(50)
-        .build()?;
-
-    let mut rng = StdRng::seed_from_u64(42);
-
-    // Run Gauss IOD for every trajectory in the dataset
-    // (`fit_full_iod_parallel` with the `parallel` feature).
-    let results: FullOrbitResult = dataset.fit_full_iod(
-        &gauss,
-        &jpl,
-        &ut1,
-        ObsErrorModel::FCCT14,
-        &mut rng,
-    )?;
-
-    for (traj_id, res) in &results {
-        match res {
-            Ok(fit) => println!("{traj_id:?} → RMS = {:.4}", fit.orbit_quality()),
-            Err(e)  => eprintln!("{traj_id:?} → error: {e}"),
-        }
-    }
-    Ok(())
-}
-```
-
----
-
-## Initial Orbit Determination
-
-Outfit implements the **Gauss method** on observation triplets:
-
-1. Select candidate triplets `(i, j, k)` with spacing/quality heuristics.
-2. Solve for **topocentric distances** and the heliocentric state at the central epoch.
-3. Apply **dynamic acceptability** filters (perihelion, eccentricity, geometry).
-4. **Refine** velocity with Lagrange coefficients (iterative correction loop).
-5. Evaluate **RMS of normalized astrometric residuals** on an extended arc to rank solutions.
-
-Designed for **robustness and speed** in survey-scale use (LSST, ZTF, ...).
-
-### Layered API
-
-Every IOD method implements the `IODMethod` trait (`Gauss` today), so all
-entry points work with any method, including one you write yourself:
-
-| Level | Entry points | Use it for |
-|---|---|---|
-| One call | `FitIOD::fit_iod`, `fit_full_iod`, `fit_full_iod_parallel`, `FitLSQ::fit_lsq` | Fit a dataset in one line |
-| Pipeline | `PreparedDataset::new`, `fit`, `fit_iter`, `par_fit_iter`, `IODMethod::estimate_best_orbit` | Prepare once, then fit on demand or as a stream (linking systems) |
-| Building blocks | `ObsTriplet`, `generate_triplets`, `score_orbit`, `Gauss::solve_triplet` / `solve_all`, `estimate_best_orbit_over_triplets` | Assemble your own algorithm |
-
-```rust,no_run
-use outfit::initial_orbit_determination::prelude::*;
-# fn run(dataset: photom::observation_dataset::ObsDataset, jpl: &outfit::JPLEphem,
-#        ut1: &hifitime::ut1::Ut1Provider) -> Result<(), outfit::OutfitError> {
-use photom::observer::error_model::ObsErrorModel;
-use rand::{rngs::StdRng, SeedableRng};
-
-let gauss = Gauss::default();
-let prepared = PreparedDataset::new(
-    dataset, jpl, ut1, ObsErrorModel::FCCT14,
-    &gauss.params().preparation, &mut StdRng::seed_from_u64(42),
-)?;
-for (traj_id, result) in prepared.fit_iter(&gauss)? {
-    // stream results without keeping them all in memory
-}
-# Ok(()) }
-```
-
----
-
-## Differential Orbit Correction
-
-Starting from an initial orbit (e.g. from the Gauss IOD step), outfit can refine the solution via **weighted least-squares differential correction**:
-
-1. Compute predicted `(RA, Dec)` for each observation using the current elements.
-2. Form the **design matrix** of partial derivatives of the predicted coordinates with respect to the six equinoctial elements.
-3. Solve the **normal equations** to obtain the element correction vector δx.
-4. Apply the correction, check convergence (`‖δx‖ < threshold`), and iterate (Newton–Raphson).
-5. After convergence, apply **projection-based outlier rejection**: observations whose chi-squared contribution exceeds the configured threshold are flagged and the inner loop is re-run on the reduced set. Iterate until the selection is stable.
-6. Rescale the **covariance matrix** by the posterior normalised RMS.
-
-The `FitLSQ` trait exposes this pipeline at the dataset level:
-
-```rust,no_run
-use photom::observation_dataset::ObsDataset;
-use photom::observer::error_model::ObsErrorModel;
-use hifitime::ut1::Ut1Provider;
-use rand::{rngs::StdRng, SeedableRng};
-use outfit::differential_orbit_correction::{DifferentialCorrectionConfig, FitLSQ};
-use outfit::jpl_ephem::{download_jpl_file::EphemFileSource, JPLEphem};
-use outfit::Gauss;
-
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let dataset = ObsDataset::from_mpc_80_col("tests/data/2015AB.obs")?;
-
-    let jpl_source: EphemFileSource = "horizon:DE440".try_into()?;
-    let jpl = JPLEphem::new(&jpl_source)?;
-    let ut1 = Ut1Provider::download_from_jpl("latest_eop2.long")?;
-
-    let gauss = Gauss::default();
-    let dc_config = DifferentialCorrectionConfig::default();
-
-    let mut rng = StdRng::seed_from_u64(42);
-
-    // Run IOD + differential correction for every trajectory.
-    let results = dataset.fit_lsq(
-        &jpl,
-        &ut1,
-        ObsErrorModel::FCCT14,
-        &gauss,
-        &dc_config,
-        None,   // no pre-computed initial orbits
-        &mut rng,
-    )?;
-
-    for (traj_id, res) in &results {
-        match res {
-            Ok(fit) => println!("{traj_id} → normalised RMS = {:.4}", fit.orbit_quality()),
-            Err(e)  => eprintln!("{traj_id} → error: {e}"),
-        }
-    }
-    Ok(())
-}
-```
-
----
-
-## Uncertainty Propagation
-
-Outfit tracks orbital uncertainties throughout the full pipeline — from the least-squares fit through to element representation conversions.
-
-### Generation from differential correction
-
-The covariance matrix is produced directly by the `FitLSQ` pipeline. At the end of each Newton–Raphson convergence, `solve_weighted_least_squares` builds the **normal matrix** G⊤WG and inverts it (Cholesky, with QR fallback) to obtain the **6×6 covariance matrix** Γ = (G⊤WG)⁻¹ in equinoctial element space:
-
-```
-Γ[j,k] = (G⊤WG)⁻¹[j,k]    (6×6, equinoctial basis)
-```
-
-This raw covariance is then **rescaled** by a posterior inflation factor μ that accounts for the degrees of freedom and the quality of the fit:
-
-- if normalised RMS ≤ 1 (good fit): μ = √(n_measurements / (n_measurements − n_free))
-- if normalised RMS > 1 (poor fit): μ = normalised_rms × √(n_measurements / (n_measurements − n_free))
-
-The final covariance is stored in `DifferentialCorrectionOutput::uncertainty` and embedded in the returned `OrbitalElements::Equinoctial` variant.
-
-### Propagation between element representations
-
-Each `OrbitalElements` variant carries an optional `covariance: Option<OrbitalCovariance>` and an optional `uncertainty: Option<*Uncertainty>` (per-element 1-σ standard deviations). When converting between representations, the covariance is propagated via **first-order linear (Jacobian) propagation**:
-
-```
-Σ_y = J · Σ_x · Jᵀ
-```
-
-where J = ∂y/∂x is the 6×6 Jacobian of the transformation evaluated at the nominal elements. The following Jacobians are computed analytically:
-
-| Conversion | Jacobian |
+| Theme | You will learn to… |
 |---|---|
-| Keplerian → Equinoctial | ∂(a,h,k,p,q,λ) / ∂(a,e,i,Ω,ω,M) |
-| Equinoctial → Keplerian | ∂(a,e,i,Ω,ω,M) / ∂(a,h,k,p,q,λ) |
-| Cometary → Keplerian    | ∂(a,e,i,Ω,ω,M) / ∂(q,e,i,Ω,ω,ν) |
-| Cometary → Equinoctial  | chain rule via Keplerian             |
-
-Conversions near singularities (e → 0 for Keplerian, i → 0 for equatorial) set undefined partial derivatives to zero; **equinoctial elements** are preferred for nearly circular or equatorial orbits to avoid these singular regions.
-
-```rust,no_run
-use outfit::orbit_type::{OrbitalElements, keplerian_element::KeplerianElements};
-use outfit::orbit_type::uncertainty::{KeplerianUncertainty, OrbitalCovariance};
-use nalgebra::Matrix6;
-
-// Keplerian elements with a diagonal covariance (simplified example).
-let cov = OrbitalCovariance { matrix: Matrix6::from_diagonal_element(1e-6) };
-let oe = OrbitalElements::Keplerian {
-    elements: kep,
-    uncertainty: Some(KeplerianUncertainty::from_covariance(&cov)),
-    covariance: Some(cov),
-};
-
-// Convert to equinoctial — covariance is automatically propagated via Jacobian.
-let oe_eq = oe.to_equinoctial().unwrap();
-
-if let OrbitalElements::Equinoctial { uncertainty, .. } = oe_eq {
-    if let Some(unc) = uncertainty {
-        println!("σ(h) = {:.2e}", unc.eccentricity_sin_lon);
-    }
-}
-```
+| [JPL ephemerides](examples/README.md#1-jpl-ephemerides--ephem) | load DE440 with the default backend, or choose the backend yourself |
+| [Initial orbit determination](examples/README.md#2-initial-orbit-determination--iod) | fit one object or a whole dataset, tune the Gauss method, use every core, stream results, fit the observations you choose, write your own Gauss loop and scoring |
+| [Differential correction](examples/README.md#3-differential-correction--diffcor) | refine orbits and read their uncertainty, add planetary perturbations, start from any orbit, reject outlying observations |
 
 ---
 
-## Ephemeris Generation
+## Capabilities
 
-Given any `OrbitalElements`, outfit can predict the apparent sky position and geometric state of the body as seen from one or more observers:
+### Initial orbit determination
 
-```rust,no_run
-use outfit::{
-    OrbitalElements,
-    ephemeris::{EphemerisConfig, EphemerisMode, EphemerisRequest, request::Combined},
-};
-use hifitime::{Epoch, Duration};
+- **Gauss method** on observation triplets, with the light-time corrected
+  iterative refinement of OrbFit.
+- Triplets chosen for their spacing; each one solved as measured and, when
+  needed, with Monte Carlo noisy copies to cope with astrometric noise.
+- Candidate orbits filtered on eccentricity and perihelion, then ranked by the
+  RMS of their residuals over the arc.
+- **Three levels of API**, all giving the same results:
+  - *one call* on a dataset (`fit_iod`, `fit_full_iod`, `fit_full_iod_parallel`);
+  - *prepare once, fit on demand* (`PreparedDataset`), to stream results or fit
+    hand-picked observations;
+  - *building blocks* (triplets, every Gauss root, scoring), to write your own
+    algorithm.
+- Methods plug in through the `IODMethod` trait: a new method, yours included,
+  works with every entry point.
 
-// `elements` obtained from IOD or differential correction.
-let result = elements.compute(
-    &EphemerisRequest::<Combined>::new(EphemerisConfig::default())
-        .add(observer, EphemerisMode::Range {
-            start: Epoch::from_mjd_tt(60310.0),
-            end:   Epoch::from_mjd_tt(60340.0),
-            step:  Duration::from_days(1.0),
-        }),
-    &jpl,
-    &ut1,
-);
+### Differential correction
 
-for entry in result.successes() {
-    let (pos, geo) = entry.result.as_ref().unwrap();
-    println!(
-        "{}: RA={:.4} Dec={:.4}  phase={:.2}°  elongation={:.2}°",
-        entry.epoch, pos.coord.ra, pos.coord.dec,
-        geo.phase_angle.to_degrees(), geo.solar_elongation.to_degrees(),
-    );
-}
-```
+- Weighted least squares on all observations, started from an IOD orbit or from
+  **any orbit** you provide.
+- Step control and a **Levenberg–Marquardt fallback** for short arcs of a few
+  nights, where a plain Newton step overshoots.
+- **Outlier rejection** by the χ² of each observation, with recovery of
+  observations that come back in agreement.
+- **Covariance** of the orbit, propagated to Keplerian, equinoctial or cometary
+  elements when you convert them.
+- A **run status** (converged, stagnated, iteration limit…) so that you know
+  how far to trust each orbit.
+- **Two-body or N-body** propagation: the Sun, the planets and, with the ANISE
+  backend, up to 300 numbered main-belt asteroids as perturbers.
+- Observations of one object may come from several datasets (for example one
+  per night), sharing one observer cache.
 
-The pipeline converts elements to **equinoctial form**, propagates with the selected propagator (two-body or N-body), rotates from ecliptic to equatorial J2000, and applies aberration correction. Errors at individual epochs are stored in the result rather than aborting the computation.
+### Ephemeris generation
+
+- Apparent RA/Dec and distances, phase angle, solar elongation, radial velocity
+  and apparent angular rates, from any orbit.
+- Several observatories in one request; one epoch, a regular grid, or a list of
+  epochs for each.
+- An epoch that fails is reported on its own without stopping the batch.
+
+### Orbits, frames and ephemerides
+
+- Keplerian, equinoctial and cometary elements, with conversions between them.
+- Precession, nutation (IAU 1980), aberration, light-time correction,
+  ecliptic ↔ equatorial frames, time scales.
+- JPL planetary ephemerides in the legacy Horizons format or as NAIF SPK
+  kernels, read by the built-in reader or by [ANISE](https://crates.io/crates/anise).
 
 ---
 
-## Cargo Feature Flags
+## Cargo feature flags
 
 | Feature | Default | Description |
 |---|---|---|
-| `ephem-builtin` | ✅ | Planetary ephemeris backend: the in-house reader for legacy JPL DE binaries (`horizon:DE###`) and NAIF SPK/DAF kernels (`naif:DE###`). |
-| `ephem-anise` | | Planetary ephemeris backend: the [`anise`](https://crates.io/crates/anise) toolkit, validated against the NAIF SPICE toolkit to machine precision. Reads NAIF SPK kernels only, so it requires a `naif:DE###` source. |
-| `parallel` | | Rayon-backed parallel batch execution (`fit_full_iod_parallel`, `compute_ephemerides_parallel`). |
-| `serde` | | `Serialize` / `Deserialize` derives on the solver-configuration types. |
+| `ephem-builtin` | ✅ | Built-in reader of the JPL ephemerides, for legacy Horizons files (`horizon:DE440`) and NAIF SPK kernels (`naif:DE440`). |
+| `ephem-anise` | | [ANISE](https://crates.io/crates/anise) reader, validated against the NAIF SPICE toolkit. Reads NAIF kernels only (`naif:DE440`), and can also load the main-belt asteroid kernel. |
+| `parallel` | | Use every CPU core for batch fits and ephemerides (Rayon). |
+| `serde` | | Serialize and deserialize the configuration types. |
 
-At least one `ephem-*` backend must be enabled; building with neither is a compile error. Enabling both compiles both, and `JPLEphem::new` then selects the ANISE backend — call `JPLEphem::from_builtin` to force the in-house reader.
+At least one `ephem-*` backend must be enabled. With both, the ANISE backend is
+used by default.
 
 ```toml
-# In-house reader (default)
-outfit = "5.0"
-
-# ANISE backend instead
-outfit = { version = "5.0", default-features = false, features = ["ephem-anise"] }
-```
-
-### Main-belt asteroids as N-body perturbers (`ephem-anise`)
-
-With the ANISE backend, the N-body propagator can also account for the
-gravitational pull of main-belt asteroids, not just the Sun and planets.
-`JPLEphem::from_anise_with_main_belt_asteroids` loads DE440 together with a
-supplementary kernel covering 300 numbered asteroids, each with a known name
-and mass; `propagator::planet_gm::known_main_belt_asteroids_by_mass()` lists
-them all as ready-to-use perturbers, most influential first.
-
-```rust,no_run
-use outfit::jpl_ephem::download_jpl_file::EphemFileSource;
-use outfit::jpl_ephem::naif::naif_ids::main_belt::AsteroidNumber;
-use outfit::jpl_ephem::naif::naif_ids::{solar_system_bary::SolarSystemBary, NaifIds};
-use outfit::propagator::planet_gm::{known_main_belt_asteroids_by_mass, main_belt_asteroid_catalog};
-use outfit::propagator::NBodyConfig;
-use outfit::JPLEphem;
-
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let source: EphemFileSource = "naif:DE440".try_into()?;
-    let jpl = JPLEphem::from_anise_with_main_belt_asteroids(&source)?;
-
-    // Pick specific bodies by number...
-    let config = NBodyConfig {
-        perturbing_bodies: vec![
-            NaifIds::SSB(SolarSystemBary::Sun),
-            NaifIds::AST(AsteroidNumber::CERES),
-            NaifIds::AST(AsteroidNumber::VESTA),
-            NaifIds::AST(AsteroidNumber::PALLAS),
-        ],
-        ..NBodyConfig::default()
-    };
-
-    // ...or take the 16 asteroids that perturb the main belt the most.
-    let config_top16 = NBodyConfig {
-        perturbing_bodies: known_main_belt_asteroids_by_mass().take(16).collect(),
-        ..NBodyConfig::default()
-    };
-
-    // Browse the catalog (name, number, GM), most massive first.
-    for entry in main_belt_asteroid_catalog().iter().take(5) {
-        println!("{entry}"); // e.g. "Ceres (1) — GM = 1.402e-13 AU³/day²"
-    }
-
-    let _ = (jpl, config, config_top16);
-    Ok(())
-}
+# ANISE backend instead of the built-in reader
+outfit = { version = "6.0", default-features = false, features = ["ephem-anise"] }
 ```
 
 ---
 
-## Performance & Reproducibility
+## Performance and reproducibility
 
-- **Deterministic runs** by default (set RNG seeds explicitly when noise is used).
-- **Precompute observer positions** to avoid ephemeris I/O in hot paths.
-- Compile with `--release` for production.
-- Keep ephemerides cached locally to avoid I/O stalls on repeated runs.
-- For large trajectory sets, enable `parallel` and use `fit_full_iod_parallel` or `PreparedDataset::par_fit_iter`; each trajectory gets its own seed, so results do not depend on the number of threads.
-- Handle errors explicitly: a non-finite RMS surfaces as `OutfitError::NonFiniteScore`.
+- **Same seed, same orbit**: every random draw comes from the generator you
+  pass in. Each trajectory derives its own generator from that seed and its
+  id, so results do not depend on the order of the trajectories or on the
+  number of threads.
+- Build with `--release` for production: the debug build is much slower.
+- Observer positions are computed once per dataset and cached; the ephemeris
+  files are downloaded once and kept on disk.
+- For large batches, enable `parallel` (×8.5 on the IOD of about 8 000
+  trajectories in the `iod_parallel` example).
 
 ---
-
 
 ## Documentation
 
-To compile the documentation locally, run the following command in the terminal:
+- [Examples](examples/README.md): step-by-step tutorials, one use case per file.
+- [API documentation](https://docs.rs/outfit) on docs.rs, with the details of
+  each method, its parameters and its defaults, including the ephemeris
+  generation and the main-belt asteroid perturbers.
+- [CHANGELOG](CHANGELOG.md): what changed in each release, and how to migrate.
+
+To build the API documentation locally (the formulas need the KaTeX header):
+
 ```bash
 RUSTDOCFLAGS="--html-in-header $(pwd)/katex-header.html" cargo doc --no-deps --all-features
 ```
@@ -516,31 +242,10 @@ RUSTDOCFLAGS="--html-in-header $(pwd)/katex-header.html" cargo doc --no-deps --a
 
 ## Roadmap
 
-- **Hyperbolic & parabolic orbits** (e ≥ 1) for interstellar candidates
-- **Vaisälä method** for short arcs
-- **Additional ephemerides backends** (e.g., ANISE/SPICE integration)
+- **More IOD methods**, such as the Väisälä method for very short arcs, through
+  the `IODMethod` trait.
 
 See the issue tracker for details and discussion.
-
----
-
-## Contributing
-
-Contributions are welcome!  
-Please open an issue to discuss substantial changes. For PRs, please:
-
-- Add tests for new functionality
-- Keep public APIs documented
-- Ensure `cargo fmt` and `cargo clippy` pass (`-D warnings` recommended)
-- Include benchmarks when touching hot paths
-
-A typical dev loop:
-
-~~~bash
-cargo fmt --all
-cargo clippy --all-targets --all-features
-cargo test --all-features
-~~~
 
 ---
 

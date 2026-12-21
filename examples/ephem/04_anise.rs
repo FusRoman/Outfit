@@ -2,7 +2,7 @@
 //!
 //! ANISE is a Rust reimplementation of the NAIF SPICE toolkit (`ephem-anise`
 //! Cargo feature, not enabled by default). It reads the same NAIF SPK/DAF
-//! kernels as the `ephem_naif.rs` example, so its results agree with the
+//! kernels as the `03_naif.rs` example, so its results agree with the
 //! built-in reader's to high precision — but it is validated against SPICE
 //! itself and, unlike the built-in reader, can also load *supplementary*
 //! kernels, such as the one covering 300 numbered main-belt asteroids.
