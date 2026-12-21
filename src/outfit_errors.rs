@@ -139,6 +139,7 @@
 //! * [`rand_distr::NormalError`] – wrapped in [`NoiseInjectionError`](crate::outfit_errors::OutfitError::NoiseInjectionError).
 use photom::{
     observation_dataset::{ObsDatasetError, ObsId},
+    observer::dataset::ObserverId,
     TrajId,
 };
 use thiserror::Error;
@@ -254,6 +255,27 @@ pub enum OutfitError {
     #[error("The provided observation {0} has no associated observer (ObserverId is None)")]
     ObserverIdIsNone(ObsId),
 
+    /// An observer is referenced but its body-fixed state is not cached.
+    #[error("Observer {0} is not registered in the observer cache")]
+    UnknownObserver(ObserverId),
+
+    /// Two datasets define the same observer identifier with different
+    /// geodetic positions (typically two datasets numbering their custom
+    /// observers independently).
+    #[error("Observer {0} is defined twice with different positions")]
+    ConflictingObserver(ObserverId),
+
+    /// The observer state of an observation was looked up in an
+    /// [`OutfitCache`](crate::cache::OutfitCache) that does not hold it: the
+    /// dataset of the observation was not inserted in the cache.
+    #[error("No cached observer state for observer {observer} at MJD TT {mjd_tt}")]
+    ObservationNotCached {
+        /// Observer of the observation.
+        observer: ObserverId,
+        /// Epoch of the observation, MJD in the TT scale.
+        mjd_tt: f64,
+    },
+
     #[error(transparent)]
     ObsDatasetError(#[from] ObsDatasetError),
 
@@ -292,6 +314,17 @@ pub enum OutfitError {
 
     #[error("N-body propagation failed: {0}")]
     NBodyPropagationFailed(String),
+
+    /// The position of the object at an active observation could not be
+    /// predicted from the orbit (propagation or light-time failure): the
+    /// residuals of that orbit cannot be computed.
+    #[error("Prediction of the observation at MJD {mjd_tt:.5} TT failed: {cause}")]
+    ObservationPredictionFailed {
+        /// Epoch of the observation (MJD, TT).
+        mjd_tt: f64,
+        /// The error of the propagation.
+        cause: String,
+    },
 
     #[error("{0}")]
     DegenerateState(String),
@@ -391,6 +424,16 @@ impl PartialEq for OutfitError {
             #[cfg(feature = "ephem-anise")]
             (AniseEphemerisError(a), AniseEphemerisError(b)) => a == b,
             (NBodyPropagationFailed(a), NBodyPropagationFailed(b)) => a == b,
+            (
+                ObservationPredictionFailed {
+                    mjd_tt: ta,
+                    cause: a,
+                },
+                ObservationPredictionFailed {
+                    mjd_tt: tb,
+                    cause: b,
+                },
+            ) => ta == tb && a == b,
 
             _ => false,
         }

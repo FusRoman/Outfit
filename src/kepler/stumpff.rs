@@ -5,26 +5,30 @@
 /// used in the **universal variable formulation** of the two-body problem.
 ///
 /// These functions extend the classical Stumpff functions `C(z), S(z)` and
-/// appear in semi-analytical formulations such as the **f–g series** for
-/// universal Kepler propagation. They allow one to compute position and
-/// velocity vectors from the *universal anomaly* `ψ` across all orbit types
-/// (elliptic, parabolic, hyperbolic).
+/// let a single set of formulas propagate elliptic and hyperbolic orbits
+/// from the *universal anomaly* `ψ`.
 ///
-/// Scientific background
-/// ---------------------
-/// Let α = 2E (twice the specific orbital energy). Define β = α ψ².
-/// The generalized series are:
-///
-/// * s0(ψ, α) ≈ 1 + α Σ (cosine-like),
-/// * s1(ψ, α) ≈ ψ + α Σ (sine-like),
-/// * s2 = (s0 − 1) / α,
-/// * s3 = (s1 − ψ) / α.
-///
-/// They enter the f–g Lagrange coefficients:
+/// Definitions
+/// -----------
+/// With `α = −1/a` the reciprocal semi-major axis (the energy parameter
+/// `(v² − 2μ/r)/μ`):
 ///
 /// ```text
-/// f = 1 − (μ/r0) · s2
-/// g = Δt − μ · s3
+/// s_k(ψ, α) = Σ_{j ≥ 0} α^j ψ^(k+2j) / (k+2j)!
+/// ```
+///
+/// so that `s0` is cosine-like and `s1` sine-like, and
+///
+/// * `s2 = (s0 − 1) / α`,
+/// * `s3 = (s1 − ψ) / α`.
+///
+/// They enter the universal Kepler equation and the Lagrange coefficients
+/// (with `σ₀ = r₀·v₀/√μ`):
+///
+/// ```text
+/// r₀ s1 + σ₀ s2 + s3 = √μ Δt
+/// f = 1 − s2 / r₀
+/// g = Δt − s3 / √μ
 /// ```
 ///
 /// Algorithm
@@ -34,7 +38,7 @@
 /// **CASE 1 – Small |β| (rapidly convergent):**
 ///   * Expand s2 and s3 by power series in ψ.
 ///   * Reconstruct s0 and s1 via defining relations.
-///   * This is efficient and stable for |β| < BETA_SERIES_THRESHOLD (≈ 100).
+///   * This is efficient and stable for |β| < BETA_SERIES_THRESHOLD (= 100).
 ///
 /// **CASE 2 – Large |β| (poor convergence):**
 ///   1. Halve ψ until |β| is small enough (β → β/4 per halving).
@@ -47,8 +51,8 @@
 ///
 /// Arguments
 /// ---------
-/// * `psi`   – Universal anomaly (integration parameter).
-/// * `alpha` – Twice the specific orbital energy (2·E). Negative for elliptic,
+/// * `psi`   – Universal anomaly (AU^½).
+/// * `alpha` – Energy parameter `−1/a` (1/AU). Negative for elliptic,
 ///   zero for parabolic, positive for hyperbolic motion.
 ///
 /// Return
@@ -61,15 +65,10 @@
 ///
 /// Remarks
 /// ----------
-/// * For parabolic motion (α = 0), the limiting form should be used (not handled here).
+/// * For `α = 0` the series reduce to `s0 = 1`, `s1 = ψ`, `s2 = ψ²/2`,
+///   `s3 = ψ³/6`, which the small-|β| branch returns exactly.
 /// * For very large `|α ψ²|`, reconstruction of s2, s3 involves subtracting
 ///   large numbers and may lose accuracy.
-///
-/// References
-/// ----------
-/// * Everhart, E. & Pitkin, E.T., *American Journal of Physics*, 51(8), 712–717 (1983).
-/// * Goodyear, W.H., *Astronomical Journal*, 70, 189–192 (1965).
-/// * Battin, R.H., *An Introduction to the Mathematics and Methods of Astrodynamics*.
 ///
 /// # See also
 /// * [`velocity_correction`](crate::kepler::velocity_correction) – Uses these functions in the f–g propagation.

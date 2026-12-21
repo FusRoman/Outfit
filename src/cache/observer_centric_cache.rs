@@ -8,33 +8,44 @@
 //!
 //! # Workflow
 //!
-//! 1. For each observation, look up the pre-built [`ObserverFixedCache`] by observer ID.
+//! 1. For each distinct (observer, epoch) pair, look up the pre-built
+//!    [`ObserverFixedCache`] by observer ID.
 //! 2. Call [`photom::observer::Observer::pvobs`] with the observation epoch and the
 //!    body-fixed cache to obtain the **geocentric position and velocity** in the
 //!    mean ecliptic J2000 frame.
-//! 3. Call [`photom::observer::Observer::helio_position`] with the JPL ephemeris to
-//!    add the geocentric Earth position and obtain the **heliocentric position**.
+//! 3. Call [`photom::observer::Observer::helio_position`] with the JPL ephemeris:
+//!    the geocentric vector is rotated to equatorial mean J2000 and added to the
+//!    heliocentric Earth position to obtain the **heliocentric position**.
 //! 4. Store the results in [`ObserverCentricCache`].
 //!
 //! # Coordinate system
 //!
-//! All output vectors are expressed in the **ecliptic mean J2000** reference frame:
+//! The output vectors are **not** all in the same frame:
 //!
-//! - positions in **AU**
-//! - velocities in **AU/day**
+//! - geocentric position and velocity: **ecliptic mean J2000**;
+//! - heliocentric position and velocity: **equatorial mean J2000**, the frame
+//!   of the line-of-sight unit vectors built from RA/Dec.
+//!
+//! Positions are in **AU**, velocities in **AU/day**.
 //!
 //! # Organisation
 //!
 //! - [`ObserverGeocentricPosition`] / [`ObserverGeocentricVelocity`] /
 //!   [`ObserverHeliocentricPosition`] — NaN-safe 3-vector type aliases.
 //! - [`ObserverCentricCache`] — epoch-dependent position/velocity for one observation.
-//! - [`CentricObserverCache`] — `Vec` of [`ObserverCentricCache`], indexed by `ObsIndex`.
-//! - [`build_centric_observer_cache`] — constructs the full vector for a dataset.
+//! - [`ObserverEpoch`] — key of an entry: one observer at one epoch.
+//! - [`CentricObserverCache`] — map from [`ObserverEpoch`] to [`ObserverCentricCache`].
+//! - [`compute_centric_entries`] — computes the entries of a set of keys.
 
+use ahash::AHashMap;
 use hifitime::{ut1::Ut1Provider, Epoch};
 use nalgebra::Vector3;
 use ordered_float::NotNan;
-use photom::{observation_dataset::ObsDataset, observer::Observer, MJDTT};
+use photom::{
+    observation_dataset::observation::Observation,
+    observer::{dataset::ObserverId, Observer},
+    MJDTT,
+};
 
 use crate::{
     cache::observer_fixed_cache::{BodyFixedObserverCache, ObserverFixedCache},
@@ -56,37 +67,38 @@ pub type ObserverGeocentricVelocity = Vector3<NotNan<f64>>;
 
 /// Heliocentric position of the observer at the epoch of an observation.
 ///
-/// This is the sum of the geocentric observer position and the geocentric
-/// position of the Earth's centre, both in the **ecliptic mean J2000** frame,
-/// in **AU**.
+/// This is the heliocentric position of the Earth's centre plus the geocentric
+/// observer position rotated from ecliptic to equatorial. Expressed in the
+/// **equatorial mean J2000** frame, in **AU**.
 /// Uses [`NotNan<f64>`] components to enforce NaN-safety at construction time.
 pub type ObserverHeliocentricPosition = Vector3<NotNan<f64>>;
 
 /// Heliocentric velocity of the observer at the epoch of an observation.
 ///
-/// This is the sum of the geocentric observer velocity and the geocentric
-/// velocity of the Earth's centre, both in the **ecliptic mean J2000** frame,
-/// in **AU/day**.
+/// This is the heliocentric velocity of the Earth's centre plus the geocentric
+/// observer velocity rotated from ecliptic to equatorial. Expressed in the
+/// **equatorial mean J2000** frame, in **AU/day**.
 /// Uses [`NotNan<f64>`] components to enforce NaN-safety at construction time.
 pub type ObserverHeliocentricVelocity = Vector3<NotNan<f64>>;
 
 /// Geocentric and heliocentric observer state for a single observation epoch.
 ///
-/// Built for each observation in the dataset by [`build_centric_observer_cache`].
-/// The fields are indexed positionally: the *i*-th element of
-/// [`CentricObserverCache`] corresponds to the *i*-th observation in the dataset
-/// (i.e., at `ObsIndex` *i*).
+/// Built once per distinct [`ObserverEpoch`] by [`compute_centric_entries`],
+/// and shared by every observation made by that observer at that epoch.
 ///
-/// All vectors are in the **ecliptic mean J2000** frame.
-#[derive(Debug)]
+/// Geocentric vectors are in the **ecliptic mean J2000** frame, heliocentric
+/// vectors in the **equatorial mean J2000** frame.
+#[derive(Debug, Clone, PartialEq)]
 pub struct ObserverCentricCache {
     /// Geocentric position of the observer at the observation epoch, in AU.
     pub geo_position: ObserverGeocentricPosition,
     /// Geocentric velocity of the observer at the observation epoch, in AU/day.
     pub geo_velocity: Option<ObserverGeocentricVelocity>,
-    /// Heliocentric position of the observer at the observation epoch, in AU.
+    /// Heliocentric position of the observer at the observation epoch, in AU
+    /// (equatorial mean J2000).
     pub helio_position: ObserverHeliocentricPosition,
-    /// Heliocentric velocity of the observer at the observation epoch, in AU/day.
+    /// Heliocentric velocity of the observer at the observation epoch, in AU/day
+    /// (equatorial mean J2000).
     pub helio_velocity: Option<ObserverHeliocentricVelocity>,
 }
 
@@ -141,75 +153,114 @@ impl ObserverCentricCache {
     }
 }
 
-/// Full observer-centric cache for an entire observation dataset.
+/// Key of an observer-centric cache entry: one observer at one epoch.
 ///
-/// A contiguous `Vec` where the element at index *i* holds the precomputed
-/// geocentric and heliocentric state for the *i*-th observation
-/// (i.e., at [`photom::ObsIndex`] *i*).
-pub type CentricObserverCache = Vec<ObserverCentricCache>;
+/// The observer state depends only on the observer and on the epoch, so every
+/// observation made by the same observer at the same epoch (all the detections
+/// of one exposure) shares a single entry. The key carries no dataset index:
+/// observations of different [`photom::observation_dataset::ObsDataset`]s resolve to the same entry when
+/// they share an observer and an epoch.
+///
+/// Epochs are compared bit for bit, as stored in the observations
+/// ([`Observation::mjd_tt`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ObserverEpoch {
+    observer: ObserverId,
+    mjd_tt_bits: u64,
+}
 
-/// Builds the [`CentricObserverCache`] for every observation in a dataset.
+impl ObserverEpoch {
+    /// Key of `observer` at `mjd_tt` (MJD, TT scale).
+    pub fn new(observer: ObserverId, mjd_tt: MJDTT) -> Self {
+        Self {
+            observer,
+            mjd_tt_bits: mjd_tt.to_bits(),
+        }
+    }
+
+    /// Key of the observer of `observation` at its epoch.
+    ///
+    /// # Errors
+    ///
+    /// [`OutfitError::ObserverIdIsNone`] when the observation has no observer.
+    pub fn of(observation: &Observation) -> Result<Self, OutfitError> {
+        let observer = observation
+            .observer_id()
+            .ok_or(OutfitError::ObserverIdIsNone(*observation.id()))?;
+        Ok(Self::new(*observer, observation.mjd_tt()))
+    }
+
+    /// The observer.
+    pub fn observer(&self) -> ObserverId {
+        self.observer
+    }
+
+    /// The epoch, MJD in the TT scale.
+    pub fn mjd_tt(&self) -> MJDTT {
+        f64::from_bits(self.mjd_tt_bits)
+    }
+}
+
+/// Epoch-dependent observer states, one per [`ObserverEpoch`].
+pub type CentricObserverCache = AHashMap<ObserverEpoch, ObserverCentricCache>;
+
+/// Computes the observer-centric state of every key of `keys`.
 ///
-/// Iterates over all observations in `obs_dataset`, looks up the pre-built
-/// body-fixed cache entry for the corresponding observer, and computes the
-/// epoch-dependent geocentric and heliocentric state via
-/// [`ObserverCentricCache::new`].
+/// Each key is computed with [`ObserverCentricCache::new`] from the body-fixed
+/// state of its observer. With the `parallel` feature, keys are computed in
+/// parallel.
 ///
 /// # Arguments
 ///
 /// - `jpl` — JPL planetary ephemeris used to compute Earth's heliocentric position.
 /// - `ut1_provider` — UT1 time scale data for Earth rotation at each epoch.
-/// - `obs_dataset` — the full observation dataset to process.
-/// - `observer_fixed_cache` — pre-built map from [`photom::observer::dataset::ObserverId`]
-///   to body-fixed observer state (see [`BodyFixedObserverCache`]).
-/// - `cache_velocity` — whether to compute and cache the velocity components in the resulting `ObserverCentricCache`. If `false`, the velocity fields will be set to `None` to save computation time and memory.
+/// - `keys` — the observer epochs to compute, without duplicates.
+/// - `observer_fixed_cache` — body-fixed state of every observer of `keys`
+///   (see [`BodyFixedObserverCache`]).
+/// - `cache_velocity` — whether to compute the velocity components. If `false`,
+///   the velocity fields are `None`, to save computation time and memory.
+///
+/// # Returns
+///
+/// The computed entries, in the order of `keys`.
 ///
 /// # Errors
 ///
-/// Returns [`OutfitError`] if:
-/// - any observation has no associated observer ID
-///   ([`OutfitError::ObserverIdIsNone`]), or
-/// - the observer ID is not found in `observer_fixed_cache`, or
-/// - [`ObserverCentricCache::new`] fails for any observation epoch.
-///
-/// # Examples
-///
-/// ```rust,ignore
-/// let centric_cache = build_centric_observer_cache(
-///     &jpl,
-///     &ut1_provider,
-///     &obs_dataset,
-///     &fixed_cache,
-/// )?;
-/// ```
-pub fn build_centric_observer_cache(
+/// - [`OutfitError::UnknownObserver`] when the observer of a key is not in
+///   `observer_fixed_cache`;
+/// - every error of [`ObserverCentricCache::new`] (e.g. an epoch outside the
+///   UT1 or JPL ephemeris range).
+pub fn compute_centric_entries(
     jpl: &JPLEphem,
     ut1_provider: &Ut1Provider,
-    obs_dataset: &ObsDataset,
+    keys: &[ObserverEpoch],
     observer_fixed_cache: &BodyFixedObserverCache,
     cache_velocity: bool,
-) -> Result<CentricObserverCache, OutfitError> {
-    #[cfg(not(feature = "parallel"))]
-    let iter = obs_dataset.iter_observations();
-
-    #[cfg(feature = "parallel")]
-    use rayon::iter::{IndexedParallelIterator, ParallelIterator};
-    #[cfg(feature = "parallel")]
-    let iter = obs_dataset.par_iter_observations();
-
-    iter.enumerate()
-        .map(|(idx, obs)| {
-            let observer_id = obs
-                .observer_id()
-                .ok_or_else(|| OutfitError::ObserverIdIsNone(idx as u64))?;
-
+) -> Result<Vec<(ObserverEpoch, ObserverCentricCache)>, OutfitError> {
+    let compute =
+        |key: &ObserverEpoch| -> Result<(ObserverEpoch, ObserverCentricCache), OutfitError> {
             let fixed_cache = observer_fixed_cache
-                .get(observer_id)
-                .ok_or_else(|| OutfitError::ObserverIdIsNone(idx as u64))?;
+                .get(&key.observer)
+                .ok_or(OutfitError::UnknownObserver(key.observer))?;
+            let entry = ObserverCentricCache::new(
+                jpl,
+                ut1_provider,
+                key.mjd_tt(),
+                fixed_cache,
+                cache_velocity,
+            )?;
+            Ok((*key, entry))
+        };
 
-            ObserverCentricCache::new(jpl, ut1_provider, obs.mjd_tt(), fixed_cache, cache_velocity)
-        })
-        .collect()
+    #[cfg(feature = "parallel")]
+    {
+        use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
+        keys.par_iter().map(compute).collect()
+    }
+    #[cfg(not(feature = "parallel"))]
+    {
+        keys.iter().map(compute).collect()
+    }
 }
 
 #[cfg(test)]

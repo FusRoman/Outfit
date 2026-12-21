@@ -104,6 +104,9 @@ fn initial_hyperbolic_anomaly_from_geometry(
 /// the hyperbolic anomaly `F`, starting from `F = 0`, using up to `max_iter`
 /// damped Newton-Raphson iterations. Large `|F|` updates are halved instead
 /// of taking a full Newton step, in order to avoid divergence.
+///
+/// The iteration stops as soon as an update changes `F` by less than
+/// `1e3 × convergence_threshold`.
 fn solve_hyperbolic_kepler_equation(
     target_mean_anomaly: f64,
     eccentricity: f64,
@@ -113,6 +116,7 @@ fn solve_hyperbolic_kepler_equation(
     let mut hyperbolic_anomaly: f64 = 0.0;
 
     for _ in 0..max_iter {
+        let previous_anomaly = hyperbolic_anomaly;
         if hyperbolic_anomaly.abs() < 15.0 {
             // Newton-Raphson update.
             let residual =
@@ -131,11 +135,68 @@ fn solve_hyperbolic_kepler_equation(
             hyperbolic_anomaly /= 2.0;
         }
 
-        // Convergence check.
-        if hyperbolic_anomaly.abs() < convergence_threshold * 1e3 {
+        // Convergence check on the size of the update.
+        if (hyperbolic_anomaly - previous_anomaly).abs() < convergence_threshold * 1e3 {
             break;
         }
     }
 
     hyperbolic_anomaly
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TOLERANCE: f64 = 100.0 * f64::EPSILON;
+
+    fn kepler_residual(anomaly: f64, mean_anomaly: f64, eccentricity: f64) -> f64 {
+        eccentricity * anomaly.sinh() - anomaly - mean_anomaly
+    }
+
+    #[test]
+    fn converges_on_typical_cases() {
+        for &(mean_anomaly, eccentricity) in &[
+            (0.1, 1.5),
+            (-0.4, 2.0),
+            (3.0, 1.2),
+            (-12.0, 3.5),
+            (0.05, 1.05),
+        ] {
+            let anomaly =
+                solve_hyperbolic_kepler_equation(mean_anomaly, eccentricity, TOLERANCE, 50);
+            let residual = kepler_residual(anomaly, mean_anomaly, eccentricity);
+            assert!(
+                residual.abs() < 1e-9 * (1.0 + mean_anomaly.abs()),
+                "M={mean_anomaly}, e={eccentricity}: residual {residual}"
+            );
+        }
+    }
+
+    #[test]
+    fn zero_mean_anomaly_gives_zero_anomaly() {
+        assert_eq!(
+            solve_hyperbolic_kepler_equation(0.0, 1.7, TOLERANCE, 20),
+            0.0
+        );
+    }
+
+    #[test]
+    fn extra_iterations_do_not_change_a_converged_result() {
+        // Once converged, the loop must stop: allowing more iterations
+        // returns the same value bit for bit.
+        let (mean_anomaly, eccentricity) = (0.8, 1.6);
+        let with_twenty =
+            solve_hyperbolic_kepler_equation(mean_anomaly, eccentricity, TOLERANCE, 20);
+        let with_hundred =
+            solve_hyperbolic_kepler_equation(mean_anomaly, eccentricity, TOLERANCE, 100);
+        assert_eq!(with_twenty.to_bits(), with_hundred.to_bits());
+    }
+
+    #[test]
+    fn anomaly_is_odd_in_mean_anomaly() {
+        let positive = solve_hyperbolic_kepler_equation(1.3, 2.2, TOLERANCE, 50);
+        let negative = solve_hyperbolic_kepler_equation(-1.3, 2.2, TOLERANCE, 50);
+        assert!((positive + negative).abs() < 1e-12);
+    }
 }

@@ -103,7 +103,7 @@ use naif::naif_data::NaifData;
 use naif::naif_ids::NaifIds;
 #[cfg(feature = "ephem-builtin")]
 use naif::naif_ids::{
-    planet_bary::PlanetaryBary, satellite_mass::SatelliteMassCenter,
+    planet_bary::PlanetaryBary, planet_mass::PlanetMassCenter, satellite_mass::SatelliteMassCenter,
     solar_system_bary::SolarSystemBary,
 };
 use nalgebra::Vector3;
@@ -452,15 +452,39 @@ impl JPLEphem {
             }
             #[cfg(feature = "ephem-builtin")]
             JPLEphem::NaifFile(naif_data) => {
-                let ephem_res = naif_data
-                    .ephemeris(
-                        NaifIds::PB(PlanetaryBary::EarthMoon),
-                        NaifIds::SSB(SolarSystemBary::SSB),
-                        ephem_time.to_et_seconds(),
-                    )
-                    .unwrap_or_else(|err| panic!("NAIF Earth ephemeris lookup failed: {err}"))
-                    .to_au();
-                (ephem_res.position, ephem_res.velocity.map(|v| v * 86400.0)) // Convert from AU/s to AU/day
+                // An SPK kernel stores each body relative to its own center
+                // only, so the heliocentric Earth is assembled from three
+                // segments:
+                //   Earth/Sun = EMB/SSB + Earth/EMB − Sun/SSB.
+                // Stopping at EMB/SSB would leave the observer ~0.005 AU off
+                // (Sun–SSB offset) plus ~4 700 km (Earth–EMB offset).
+                let et = ephem_time.to_et_seconds();
+                let segment = |target: NaifIds, center: NaifIds| {
+                    naif_data
+                        .ephemeris(target, center, et)
+                        .unwrap_or_else(|err| panic!("NAIF Earth ephemeris lookup failed: {err}"))
+                        .to_au()
+                };
+                let emb = segment(
+                    NaifIds::PB(PlanetaryBary::EarthMoon),
+                    NaifIds::SSB(SolarSystemBary::SSB),
+                );
+                let earth_from_emb = segment(
+                    NaifIds::PMC(PlanetMassCenter::Earth),
+                    NaifIds::PB(PlanetaryBary::EarthMoon),
+                );
+                let sun = segment(
+                    NaifIds::SSB(SolarSystemBary::Sun),
+                    NaifIds::SSB(SolarSystemBary::SSB),
+                );
+                let position = emb.position + earth_from_emb.position - sun.position;
+                let velocity = compute_velocity.then(|| {
+                    let au_per_second = emb.velocity.unwrap_or_else(Vector3::zeros)
+                        + earth_from_emb.velocity.unwrap_or_else(Vector3::zeros)
+                        - sun.velocity.unwrap_or_else(Vector3::zeros);
+                    au_per_second * 86400.0 // AU/s → AU/day
+                });
+                (position, velocity)
             }
             #[cfg(feature = "ephem-anise")]
             JPLEphem::Anise(anise) => {
@@ -951,6 +975,90 @@ mod jpl_ephem_tests {
                 max_z_equ > 0.35,
                 "{label}: max equatorial |z| = {max_z_equ} AU over a year (expected ~0.4)"
             );
+        }
+    }
+
+    /// Epochs spanning the survey era (2015–2028), MJD TT.
+    const EARTH_TEST_EPOCHS: [f64; 4] = [57_000.0, 58_900.0, 60_100.0, 61_317.93];
+
+    /// The NAIF and Horizon readers load the same DE440 solution, so they must
+    /// give the same heliocentric Earth.
+    ///
+    /// Regression test: the NAIF branch used to return the Earth–Moon
+    /// barycenter relative to the Solar System Barycenter, ~0.005 AU away
+    /// (Sun–SSB offset), which put every observer off by hundreds of
+    /// arcseconds. The tolerance (1e-9 AU ≈ 150 m) is six orders of magnitude
+    /// below that error and above the interpolation noise of both readers.
+    #[test]
+    fn naif_earth_ephemeris_agrees_with_horizon() {
+        for mjd_tt in EARTH_TEST_EPOCHS {
+            let epoch = epoch_tt(mjd_tt);
+            for frame in [EphemerisFrame::Equatorial, EphemerisFrame::Ecliptic] {
+                let (naif_p, naif_v) = JPL_EPHEM_NAIF.earth_ephemeris(&epoch, frame, true);
+                let (horizon_p, horizon_v) = JPL_EPHEM_HORIZON.earth_ephemeris(&epoch, frame, true);
+
+                let dp = (naif_p - horizon_p).norm();
+                assert!(
+                    dp < 1e-9,
+                    "{frame:?} position at {mjd_tt}: |Δp| = {dp:e} AU"
+                );
+                let dv = (naif_v.unwrap() - horizon_v.unwrap()).norm();
+                assert!(
+                    dv < 1e-10,
+                    "{frame:?} velocity at {mjd_tt}: |Δv| = {dv:e} AU/day"
+                );
+            }
+        }
+    }
+
+    /// The NAIF Earth is the geocenter, not the Earth–Moon barycenter: the two
+    /// differ by the Earth–EMB offset (~4 670 km ≈ 3.1e-5 AU), which follows
+    /// the Moon and is never zero.
+    #[test]
+    fn naif_earth_ephemeris_is_the_geocenter() {
+        for mjd_tt in EARTH_TEST_EPOCHS {
+            let epoch = epoch_tt(mjd_tt);
+            let (earth, _) =
+                JPL_EPHEM_NAIF.earth_ephemeris(&epoch, EphemerisFrame::Equatorial, false);
+            let (emb, _) = JPL_EPHEM_NAIF
+                .body_ephemeris(
+                    NaifIds::PB(PlanetaryBary::EarthMoon),
+                    &epoch,
+                    EphemerisFrame::Equatorial,
+                )
+                .unwrap();
+            let offset_km = (earth - emb).norm() * 149_597_870.7;
+            assert!(
+                (4_000.0..5_300.0).contains(&offset_km),
+                "Earth–EMB distance at {mjd_tt}: {offset_km} km"
+            );
+        }
+    }
+
+    /// The NAIF Earth velocity is the time derivative of its position (AU/day),
+    /// and is only returned when requested.
+    #[test]
+    fn naif_earth_velocity_is_the_position_derivative() {
+        let h_days = 1e-3;
+        for mjd_tt in EARTH_TEST_EPOCHS {
+            let position = |t: f64| {
+                JPL_EPHEM_NAIF
+                    .earth_ephemeris(&epoch_tt(t), EphemerisFrame::Equatorial, false)
+                    .0
+            };
+            let finite_difference =
+                (position(mjd_tt + h_days) - position(mjd_tt - h_days)) / (2.0 * h_days);
+            let (_, velocity) =
+                JPL_EPHEM_NAIF.earth_ephemeris(&epoch_tt(mjd_tt), EphemerisFrame::Equatorial, true);
+            let dv = (velocity.unwrap() - finite_difference).norm();
+            assert!(dv < 1e-9, "at {mjd_tt}: |Δv| = {dv:e} AU/day");
+
+            let (_, none) = JPL_EPHEM_NAIF.earth_ephemeris(
+                &epoch_tt(mjd_tt),
+                EphemerisFrame::Equatorial,
+                false,
+            );
+            assert!(none.is_none(), "velocity returned without being requested");
         }
     }
 

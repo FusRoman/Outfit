@@ -19,21 +19,15 @@
 use std::collections::HashMap;
 
 use crate::{
-    cache::OutfitCache,
     constants::FitOrbitResult,
     differential_orbit_correction::{
         diff_cor::DifferentialCorrectionConfig, differential_correction,
     },
-    initial_orbit_determination::IODParams,
+    initial_orbit_determination::{IODMethod, PreparedDataset},
     FullOrbitResult, JPLEphem, OutfitError,
 };
 use hifitime::ut1::Ut1Provider;
-use photom::{
-    observation_dataset::{observation::Observation, ObsDataset},
-    observer::error_model::{ModelCorrection, ObsErrorModel},
-    TrajId,
-};
-use rand::{rngs::SmallRng, SeedableRng};
+use photom::{observation_dataset::ObsDataset, observer::error_model::ObsErrorModel, TrajId};
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Trait definition
@@ -51,9 +45,8 @@ pub trait FitLSQ {
     ///
     /// 1. If `initial_orbits` contains an entry for that trajectory, it is
     ///    converted to equinoctial elements and used as the starting point.
-    /// 2. Otherwise a preliminary orbit is first derived via the Gauss IOD
-    ///    method (using `iod_params` and `iod_error_model`) and the result is
-    ///    used as the starting point.
+    /// 2. Otherwise a preliminary orbit is first derived with `iod_method`
+    ///    and used as the starting point.
     /// 3. The differential-correction loop is run using `diff_cor_config`.
     ///
     /// # Arguments
@@ -62,8 +55,10 @@ pub trait FitLSQ {
     /// - `ut1_provider` — UT1 time-scale data for Earth orientation.
     /// - `error_model` — astrometric error model applied to every observation
     ///   before the fit.
-    /// - `iod_params` — IOD tuning parameters used when no initial orbit is
-    ///   provided for a trajectory.
+    /// - `iod_method` — IOD method (for example [`Gauss`](crate::Gauss)) used
+    ///   when no initial orbit is provided for a trajectory; its
+    ///   [`preparation`](IODMethod::preparation) settings also drive the
+    ///   batch correction of the dataset.
     /// - `diff_cor_config` — differential-correction tuning parameters.
     /// - `initial_orbits` — optional map from trajectory ID to a known initial
     ///   orbit.  Trajectories absent from this map (or when the map is `None`)
@@ -72,8 +67,13 @@ pub trait FitLSQ {
     ///
     /// # Returns
     ///
-    /// - Ok(FullOrbitResult) — The successfull fitted orbit or the initial orbit if the differential correction failed
-    /// - Err(OutfitError) — Any errors involved during the fitting process
+    /// - `Ok(FullOrbitResult)` — one entry per trajectory:
+    ///   `Ok(FitOrbitResult::DifferentialCorrection(…))` for a corrected orbit,
+    ///   or `Err(OutfitError)` when the IOD or the differential correction of
+    ///   that trajectory failed (the initial orbit is not returned in place of
+    ///   a failed correction).
+    /// - `Err(OutfitError)` — the dataset could not be prepared (see
+    ///   *Errors*).
     ///
     /// # Quality metric — normalised RMS
     ///
@@ -110,12 +110,12 @@ pub trait FitLSQ {
     /// Individual trajectory failures are stored as `Err(…)` entries inside
     /// the returned [`FullOrbitResult`].
     #[allow(clippy::too_many_arguments)]
-    fn fit_lsq(
+    fn fit_lsq<M: IODMethod>(
         self,
         jpl: &JPLEphem,
         ut1_provider: &Ut1Provider,
         error_model: ObsErrorModel,
-        iod_params: &IODParams,
+        iod_method: &M,
         diff_cor_config: &DifferentialCorrectionConfig,
         initial_orbits: Option<&FullOrbitResult>,
         rng: &mut impl rand::Rng,
@@ -127,46 +127,43 @@ pub trait FitLSQ {
 // ─────────────────────────────────────────────────────────────────────────────
 
 impl FitLSQ for ObsDataset {
-    fn fit_lsq(
+    fn fit_lsq<M: IODMethod>(
         self,
         jpl: &JPLEphem,
         ut1_provider: &Ut1Provider,
         error_model: ObsErrorModel,
-        iod_params: &IODParams,
+        iod_method: &M,
         diff_cor_config: &DifferentialCorrectionConfig,
         initial_orbits: Option<&FullOrbitResult>,
         rng: &mut impl rand::Rng,
     ) -> Result<FullOrbitResult, OutfitError> {
-        // ── 1. Apply the error model and build the shared position cache ──────
-        let corrected_dataset = self
-            .with_error_model(error_model)
-            .apply_model_errors()
-            .apply_batch_rms_correction(iod_params.gap_max);
-
-        let cache = OutfitCache::build(&corrected_dataset, jpl, ut1_provider, true)?;
-
-        // Draw a base seed for deterministic per-trajectory RNGs.
-        let base_seed: u64 = rng.random();
+        // ── 1. Error model, batch correction, cache and base seed ─────────────
+        let prepared = PreparedDataset::new(
+            self,
+            jpl,
+            ut1_provider,
+            error_model,
+            iod_method.preparation(),
+            rng,
+        )?;
 
         // ── 2. Iterate over trajectories ──────────────────────────────────────
         let mut result_map = HashMap::with_hasher(ahash::RandomState::new());
 
-        let traj_ids: Vec<TrajId> = corrected_dataset
+        let traj_ids: Vec<TrajId> = prepared
+            .dataset()
             .iter_traj_id()
             .ok_or(OutfitError::NoTrajectoryIndex)?
             .cloned()
             .collect();
 
         for traj_id in &traj_ids {
-            let traj_seed = base_seed ^ traj_id.stable_hash();
-            let mut local_rng = SmallRng::seed_from_u64(traj_seed);
+            let mut local_rng = prepared.trajectory_rng(traj_id);
 
             let outcome = run_differential_correction_for_trajectory(
                 traj_id,
-                &corrected_dataset,
-                &cache,
-                jpl,
-                iod_params,
+                &prepared,
+                iod_method,
                 diff_cor_config,
                 initial_orbits,
                 &mut local_rng,
@@ -188,35 +185,27 @@ impl FitLSQ for ObsDataset {
 ///
 /// Returns `Ok(FitOrbitResult::DifferentialCorrection(…))` on success or an
 /// [`OutfitError`] on any failure (IOD failure, bizarre orbit, divergence, …).
-#[allow(clippy::too_many_arguments)]
-fn run_differential_correction_for_trajectory(
+fn run_differential_correction_for_trajectory<M: IODMethod>(
     traj_id: &TrajId,
-    dataset: &ObsDataset,
-    cache: &OutfitCache,
-    jpl: &JPLEphem,
-    iod_params: &IODParams,
+    prepared: &PreparedDataset<'_>,
+    iod_method: &M,
     diff_cor_config: &DifferentialCorrectionConfig,
     initial_orbits: Option<&FullOrbitResult>,
     rng: &mut impl rand::Rng,
 ) -> Result<FitOrbitResult, OutfitError> {
-    // ── Collect and sort observations for this trajectory ─────────────────────
-    let materialized = dataset
-        .materialize_trajectory(traj_id)
-        .ok_or_else(|| OutfitError::TrajectoryIdNotFound(traj_id.clone()))?;
-
-    let mut obs_refs: Vec<&Observation> = materialized.collect_into_vec();
-    obs_refs.sort_by(|a, b| a.mjd_tt().total_cmp(&b.mjd_tt()));
-    let observations: Vec<Observation> = obs_refs.into_iter().cloned().collect();
+    // Time-sorted observations of the trajectory.
+    let observations = prepared.trajectory(traj_id)?;
 
     let orbit = initial_orbits
         .and_then(|map| map.get(traj_id))
         .and_then(|r| r.as_ref().ok());
 
+    let ctx = prepared.context();
     differential_correction(
         observations.as_slice(),
-        cache,
-        jpl,
-        iod_params,
+        ctx.cache,
+        ctx.jpl,
+        iod_method,
         diff_cor_config,
         orbit,
         rng,

@@ -111,7 +111,8 @@
 //! 1. **Load observations** into an [`ObsDataset`](photom::observation_dataset::ObsDataset)
 //!    (MPC 80-column, ADES XML, or Parquet).
 //! 2. **Load JPL ephemerides** via [`JPLEphem`] and prepare a UT1 provider.
-//! 3. **Run IOD** by calling [`FitIOD::fit_iod`](crate::FitIOD::fit_iod) on the dataset,
+//! 3. **Run IOD** by calling [`FitIOD::fit_iod`](crate::FitIOD::fit_iod) on the dataset with an
+//!    IOD method such as [`Gauss`] (or use [`PreparedDataset`] for custom pipelines),
 //!    or run a full **least-squares fit** via [`FitLSQ::fit_lsq`](crate::FitLSQ::fit_lsq)
 //!    (which seeds itself from IOD automatically).
 //! 4. **Evaluate residuals** (normalised RMS) using the returned result.
@@ -126,9 +127,8 @@
 //! use photom::observer::error_model::ObsErrorModel;
 //! use hifitime::ut1::Ut1Provider;
 //! use rand::{rngs::StdRng, SeedableRng};
-//! use outfit::FitIOD;
+//! use outfit::{FitIOD, Gauss};
 //! use outfit::jpl_ephem::{download_jpl_file::EphemFileSource, JPLEphem};
-//! use outfit::IODParams;
 //!
 //! fn main() -> Result<(), Box<dyn std::error::Error>> {
 //!     // Load observations from an MPC 80-column file.
@@ -141,8 +141,8 @@
 //!     // Obtain a UT1 provider for Earth orientation corrections.
 //!     let ut1 = Ut1Provider::download_from_jpl("latest_eop2.long")?;
 //!
-//!     // Configure IOD.
-//!     let params = IODParams::builder()
+//!     // Configure the Gauss IOD method.
+//!     let gauss = Gauss::builder()
 //!         .n_noise_realizations(10)
 //!         .max_obs_for_triplets(50)
 //!         .max_triplets(30)
@@ -153,9 +153,9 @@
 //!     // Run Gauss IOD for a single trajectory.
 //!     let fit_result = dataset.fit_iod(
 //!         "K09R05F",
+//!         &gauss,
 //!         &jpl,
 //!         &ut1,
-//!         &params,
 //!         ObsErrorModel::FCCT14,
 //!         &mut rng,
 //!     )?;
@@ -175,7 +175,7 @@
 //! use photom::observer::error_model::ObsErrorModel;
 //! use hifitime::ut1::Ut1Provider;
 //! use rand::{rngs::StdRng, SeedableRng};
-//! use outfit::{FitLSQ, DifferentialCorrectionConfig, IODParams};
+//! use outfit::{FitLSQ, DifferentialCorrectionConfig, Gauss};
 //! use outfit::jpl_ephem::{download_jpl_file::EphemFileSource, JPLEphem};
 //!
 //! fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -185,7 +185,7 @@
 //!     let jpl = JPLEphem::new(&jpl_source)?;
 //!     let ut1 = Ut1Provider::download_from_jpl("latest_eop2.long")?;
 //!
-//!     let iod_params = IODParams::builder().build()?;
+//!     let gauss = Gauss::builder().build()?;
 //!     let dc_config = DifferentialCorrectionConfig::default();
 //!     let mut rng = StdRng::seed_from_u64(42);
 //!
@@ -193,7 +193,7 @@
 //!     let results = dataset.fit_lsq(
 //!         &jpl, &ut1,
 //!         ObsErrorModel::FCCT14,
-//!         &iod_params,
+//!         &gauss,
 //!         &dc_config,
 //!         None,
 //!         &mut rng,
@@ -244,9 +244,8 @@
 //! use photom::observer::error_model::ObsErrorModel;
 //! use hifitime::ut1::Ut1Provider;
 //! use rand::{rngs::StdRng, SeedableRng};
-//! use outfit::{FitIOD, FullOrbitResult};
+//! use outfit::{FitIOD, FullOrbitResult, Gauss};
 //! use outfit::jpl_ephem::{download_jpl_file::EphemFileSource, JPLEphem};
-//! use outfit::IODParams;
 //!
 //! fn main() -> Result<(), Box<dyn std::error::Error>> {
 //!     let dataset = ObsDataset::from_mpc_80_col("tests/data/2015AB.obs")?;
@@ -255,7 +254,7 @@
 //!     let jpl = JPLEphem::new(&jpl_source)?;
 //!     let ut1 = Ut1Provider::download_from_jpl("latest_eop2.long")?;
 //!
-//!     let params = IODParams::builder()
+//!     let gauss = Gauss::builder()
 //!         .n_noise_realizations(10)
 //!         .max_obs_for_triplets(50)
 //!         .build()?;
@@ -264,9 +263,9 @@
 //!
 //!     // Run Gauss IOD for every trajectory in the dataset.
 //!     let results: FullOrbitResult = dataset.fit_full_iod(
+//!         &gauss,
 //!         &jpl,
 //!         &ut1,
-//!         &params,
 //!         ObsErrorModel::FCCT14,
 //!         &mut rng,
 //!     )?;
@@ -307,7 +306,7 @@
 //!
 //! ## See also
 //!
-//! - [`initial_orbit_determination`] — Gauss IOD algorithm, triplet generation, IOD parameters, public API to perform IOD on an [`ObsDataset`](photom::observation_dataset::ObsDataset).
+//! - [`initial_orbit_determination`] — IOD framework: the [`IODMethod`] trait, the [`Gauss`] method, shared building blocks (triplets, Monte Carlo noise, RMS scoring), [`PreparedDataset`] and the [`FitIOD`] trait to run IOD on an [`ObsDataset`](photom::observation_dataset::ObsDataset).
 //! - [`differential_orbit_correction`] — Weighted least-squares orbit refinement: Newton–Raphson loop, outlier rejection, covariance estimation, [`FitLSQ`] trait.
 //! - [`ephemeris`] — Ephemeris generation: apparent position, geometric quantities, [`EphemerisRequest`]/[`EphemerisResult`] API.
 //! - [`jpl_ephem`] — Ephemerides backends (Horizons/NAIF DE440).
@@ -334,7 +333,6 @@ pub mod conversion;
 /// Earth orientation parameters and related corrections (nutation, precession).
 pub mod earth_orientation;
 
-/// Initial Orbit Determination algorithms (Gauss method).
 pub mod initial_orbit_determination;
 
 /// Differential orbit correction utilities.
@@ -373,9 +371,6 @@ pub mod observer_extension;
 /// Orbit propagation strategies (TwoBody, N-body DOP853).
 pub mod propagator;
 
-/// Core IOD pipeline trait over sorted observation slices.
-pub(crate) mod trajectory;
-
 // === Public API FACADE =====================================================
 // Re-export carefully curated symbols for a simple, stable top-level API.
 // Users can import from `outfit::...` without diving into deep module paths.
@@ -388,9 +383,12 @@ pub use crate::orbit_type::{
 
 pub use crate::outfit_errors::OutfitError;
 
-// IOD (Gauss) key types
-pub use crate::initial_orbit_determination::gauss_result::GaussResult;
-pub use crate::initial_orbit_determination::IODParams;
+// Observer geometry cache, shared by IOD, differential correction and ephemerides
+pub use crate::cache::{ObserverEpoch, OutfitCache};
+
+// IOD: method trait, Gauss method and its types
+pub use crate::initial_orbit_determination::gauss::{Gauss, GaussParams, GaussResult};
+pub use crate::initial_orbit_determination::{IODMethod, PreparedDataset};
 
 // Selected constants that are widely useful
 pub use crate::constants::{
@@ -407,13 +405,15 @@ pub use crate::ephemeris::{
     Geometry, ObserverRequest, Position,
 };
 
-// IOD entry points and result types
-pub use crate::initial_orbit_determination::obs_dataset_api::FitIOD;
+// IOD entry points
+pub use crate::initial_orbit_determination::FitIOD;
 
 // Differential correction entry points
 pub use crate::differential_orbit_correction::obs_dataset_api::FitLSQ;
 pub use crate::differential_orbit_correction::{
-    DifferentialCorrectionConfig, DifferentialCorrectionOutput,
+    differential_correction_from_elements, DifferentialCorrectionConfig,
+    DifferentialCorrectionMethod, DifferentialCorrectionOutput, DifferentialCorrectionStatus,
+    LevenbergMarquardtConfig,
 };
 
 // A convenient crate-wide Result alias.
@@ -427,8 +427,8 @@ pub type Result<T> = core::result::Result<T, OutfitError>;
 /// ```
 pub mod prelude {
     pub use crate::{
-        EphemerisFrame, FitIOD, FullOrbitResult, GaussResult, IODParams, JPLEphem, OutfitError,
-        IODRMS,
+        EphemerisFrame, FitIOD, FitLSQ, FullOrbitResult, Gauss, GaussParams, GaussResult,
+        IODMethod, JPLEphem, OutfitError, IODRMS,
     };
     // Optionally include widely-used constants:
     pub use crate::{AU, GAUSS_GRAV, RADEG, RADH, RADSEC, SECONDS_PER_DAY, T2000, VLIGHT_AU};

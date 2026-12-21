@@ -11,7 +11,7 @@ mod common;
 use approx::assert_relative_eq;
 use outfit::jpl_ephem::download_jpl_file::EphemFileSource;
 use outfit::orbit_type::{keplerian_element::KeplerianElements, OrbitalElements};
-use outfit::{FitIOD, IODParams, JPLEphem};
+use outfit::{FitIOD, Gauss, JPLEphem, OutfitError};
 use photom::io::polars::ContiguousChoice;
 use photom::{
     io::polars::FromPolarsArgs, observation_dataset::ObsDataset,
@@ -36,9 +36,15 @@ fn test_iod_from_polars() {
 
     let path_data = "tests/data/test_data_traj_str.parquet";
 
-    let ids = Series::new("".into(), ["95777", "14226", "29757"]);
+    let ids = Series::new("".into(), ["14226", "29757", "33279"]);
     let lf = LazyFrame::scan_parquet(path_data.into(), Default::default())
         .expect("scan_parquet must succeed")
+        // The file stores RA and Dec in degrees; photom expects radians and
+        // converts nothing. The uncertainties are already in radians.
+        .with_columns([
+            (col("ra") * lit(std::f64::consts::PI / 180.0)).alias("ra"),
+            (col("dec") * lit(std::f64::consts::PI / 180.0)).alias("dec"),
+        ])
         .filter(col("traj_id").is_in(lit(ids).implode(), true));
 
     let polars_args = FromPolarsArgs {
@@ -56,7 +62,7 @@ fn test_iod_from_polars() {
         .max()
         .unwrap();
 
-    let default = IODParams::builder()
+    let default = Gauss::builder()
         .n_noise_realizations(10)
         .noise_scale(1.1)
         .max_obs_for_triplets(max_traj_size)
@@ -74,88 +80,85 @@ fn test_iod_from_polars() {
 
     let mut full_orbit = obs_dataset
         .fit_full_iod(
+            &default,
             &jpl_ephem,
             &ut1_provider,
-            &default,
             ObsErrorModel::FCCT14,
             &mut StdRng::seed_from_u64(42),
         )
         .unwrap();
 
-    // --- traj 14226 ---
-    let best_orbit = full_orbit.remove(&"14226".into()).unwrap().unwrap();
-    let orbit = best_orbit.orbital_elements();
+    // Reference values regenerated when the parquet RA/Dec (stored in
+    // degrees) started being converted to radians before ingestion: the
+    // previous values were fitted on meaningless sky positions. Same release:
+    // the IOD score no longer weights the RA residual by cos²δ, and the Gauss
+    // correction must converge to be kept. Regenerated again when the Gauss
+    // correction started spacing the positions by their emission epochs
+    // (t_i - rho_i / c) instead of the observation epochs: the RMS fell from
+    // 0.0213 to 0.00052 (29757) and from 0.114 to 0.046 (33279).
 
-    let expected_orbit = OrbitalElements::Keplerian {
-        elements: KeplerianElements {
-            reference_epoch: 60894.372896385554,
-            semi_major_axis: 0.541500993374083,
-            eccentricity: 0.9027228296226688,
-            inclination: 0.3120093908106981,
-            ascending_node_longitude: 5.550735343624791,
-            periapsis_argument: 3.163824435180773,
-            mean_anomaly: 2.788812862316506,
-        },
-        uncertainty: None,
-        covariance: None,
-    };
+    // --- traj 14226: a single-night tracklet (~2.3 h) with no admissible
+    // Gauss root, whatever the noise realization ---
+    match full_orbit.remove(&"14226".into()).unwrap() {
+        Err(OutfitError::NoViableOrbit { cause, .. }) => {
+            assert!(
+                matches!(*cause, OutfitError::GaussNoRootsFound),
+                "unexpected cause: {cause:?}"
+            );
+        }
+        other => panic!("14226: expected NoViableOrbit, got {other:?}"),
+    }
 
-    assert!(approx_equal(&expected_orbit, orbit, test_epsilon));
-    assert_relative_eq!(
-        best_orbit.orbit_quality(),
-        0.038243152464060015,
-        epsilon = test_epsilon,
-        max_relative = test_max_relative
-    );
-
-    // --- traj 29757 ---
+    // --- traj 29757: a single-night tracklet (~1 h) ---
     let best_orbit = full_orbit.remove(&"29757".into()).unwrap().unwrap();
-    let orbit = best_orbit.orbital_elements();
-
     let expected_orbit = OrbitalElements::Keplerian {
         elements: KeplerianElements {
-            reference_epoch: 60835.25573266984,
-            semi_major_axis: 0.6359552205081981,
-            eccentricity: 0.5904849543618848,
-            inclination: 0.22635291292788373,
-            ascending_node_longitude: 4.366539950357365,
-            periapsis_argument: 3.3107966717676875,
-            mean_anomaly: 3.0157533336404514,
+            reference_epoch: 60835.25470212471,
+            semi_major_axis: 1.0810728954615514,
+            eccentricity: 0.901456824872372,
+            inclination: 0.6492000830441729,
+            ascending_node_longitude: 4.325077654767728,
+            periapsis_argument: 3.6273538271382693,
+            mean_anomaly: 0.7673378460575455,
         },
         uncertainty: None,
         covariance: None,
     };
-
-    assert!(approx_equal(&expected_orbit, orbit, test_epsilon));
+    assert!(approx_equal(
+        &expected_orbit,
+        best_orbit.orbital_elements(),
+        test_epsilon
+    ));
     assert_relative_eq!(
         best_orbit.orbit_quality(),
-        0.025397386915472865,
+        0.0005220978929231912,
         epsilon = test_epsilon,
         max_relative = test_max_relative
     );
 
-    // --- traj 95777 ---
-    let best_orbit = full_orbit.remove(&"95777".into()).unwrap().unwrap();
-    let orbit = best_orbit.orbital_elements();
-
+    // --- traj 33279: three nights over 55 days, a main-belt orbit ---
+    let best_orbit = full_orbit.remove(&"33279".into()).unwrap().unwrap();
     let expected_orbit = OrbitalElements::Keplerian {
         elements: KeplerianElements {
-            reference_epoch: 60894.252965553926,
-            semi_major_axis: 1.247019899458668,
-            eccentricity: 0.20820694219067884,
-            inclination: 0.08116316043057617,
-            ascending_node_longitude: 2.4955492264292034,
-            periapsis_argument: 2.547031852373195,
-            mean_anomaly: 0.29839367498266756,
+            reference_epoch: 60828.302139134474,
+            semi_major_axis: 3.069866562283487,
+            eccentricity: 0.12337549169241815,
+            inclination: 0.2132036753411878,
+            ascending_node_longitude: 2.1559079578775795,
+            periapsis_argument: 3.7329507421738364,
+            mean_anomaly: 4.6240180890020035,
         },
         uncertainty: None,
         covariance: None,
     };
-
-    assert!(approx_equal(&expected_orbit, orbit, test_epsilon));
+    assert!(approx_equal(
+        &expected_orbit,
+        best_orbit.orbital_elements(),
+        test_epsilon
+    ));
     assert_relative_eq!(
         best_orbit.orbit_quality(),
-        0.014544406342677106,
+        0.0460802397443336,
         epsilon = test_epsilon,
         max_relative = test_max_relative
     );

@@ -15,9 +15,15 @@
 //!   `Auto`, to quantify the cost of the automatic fallback.
 //! * `propagate_universal/warm_start_chain` — a 20-step daily-cadence chain
 //!   (as a Kalman filter would run it), cold-started every step vs
-//!   warm-started from the previous `psy`.
+//!   warm-started from the previous `universal_anomaly`.
 //! * `kepler/components` — isolated cost of `prelim_kepuni` and `s_funct`,
 //!   the two functions called on every Newton/Brent-Dekker iteration.
+//! * `propagate_universal_with_stm/scenarios` and
+//!   `propagate_universal_with_position_partials/scenarios` — the same
+//!   scenarios as `propagate_universal/scenarios`, propagated together with
+//!   the analytical state transition matrix (full 6×6, or position rows
+//!   only). Comparing each entry with its `propagate_universal/scenarios`
+//!   counterpart gives the overhead of the derivatives.
 //!
 //! Run with `cargo bench --bench propagate_universal`. To profile with
 //! `perf` (matching the `tracking_analysis` workflow), build once with
@@ -29,23 +35,20 @@
 use criterion::{black_box, criterion_group, criterion_main, Criterion};
 use nalgebra::Vector3;
 use outfit::kepler::{
-    prelim_elliptic, prelim_hyperbolic, s_funct, ParabolicPrelimMethod, SolverKind, SolverParams,
-    SolverType, UniversalKeplerParams,
+    prelim_elliptic, prelim_hyperbolic, s_funct, SolverKind, SolverType, UniversalKeplerParams,
 };
+use outfit::kepler::{propagate_universal_with_position_partials, propagate_universal_with_stm};
 use outfit::{kepler::propagate_universal, GAUSS_GRAV};
 
 /// Reference MJD epoch (arbitrary; only `dt` matters for two-body dynamics).
 const T0: f64 = 60000.0;
 
+/// Newton–Raphson with Brent–Dekker fallback, default settings (tolerance
+/// 100 ε, no warm start).
 fn default_solver_type() -> SolverType {
     SolverType {
         kind: SolverKind::Auto,
-        params: SolverParams {
-            convergency: 2.220446049250313e-14,
-            psi_guess: None,
-            max_iter_prelim_kepuni: 20,
-            parabolic_solving_method: ParabolicPrelimMethod::Cardano,
-        },
+        ..SolverType::default()
     }
 }
 
@@ -177,6 +180,42 @@ fn bench_scenarios(c: &mut Criterion) {
     group.finish();
 }
 
+fn bench_scenarios_with_stm(c: &mut Criterion) {
+    let mut group = c.benchmark_group("propagate_universal_with_stm/scenarios");
+    for scenario in scenarios() {
+        group.bench_function(scenario.name, |b| {
+            b.iter(|| {
+                black_box(propagate_universal_with_stm(
+                    black_box(&scenario.position),
+                    black_box(&scenario.velocity),
+                    black_box(T0),
+                    black_box(T0 + scenario.dt),
+                    black_box(default_solver_type()),
+                ))
+            })
+        });
+    }
+    group.finish();
+}
+
+fn bench_scenarios_with_position_partials(c: &mut Criterion) {
+    let mut group = c.benchmark_group("propagate_universal_with_position_partials/scenarios");
+    for scenario in scenarios() {
+        group.bench_function(scenario.name, |b| {
+            b.iter(|| {
+                black_box(propagate_universal_with_position_partials(
+                    black_box(&scenario.position),
+                    black_box(&scenario.velocity),
+                    black_box(T0),
+                    black_box(T0 + scenario.dt),
+                    black_box(default_solver_type()),
+                ))
+            })
+        });
+    }
+    group.finish();
+}
+
 fn bench_solver_kind(c: &mut Criterion) {
     let mut group = c.benchmark_group("propagate_universal/solver_kind");
     let all_scenarios = scenarios();
@@ -270,7 +309,7 @@ fn bench_warm_start_chain(c: &mut Criterion) {
                 .expect("chain step should converge");
                 position = result.r1;
                 velocity = result.v1;
-                psi_guess = Some(result.psy);
+                psi_guess = Some(result.universal_anomaly);
                 t += STEP_DT;
             }
             black_box((position, velocity))
@@ -334,6 +373,8 @@ fn bench_components(c: &mut Criterion) {
 criterion_group!(
     benches,
     bench_scenarios,
+    bench_scenarios_with_stm,
+    bench_scenarios_with_position_partials,
     bench_solver_kind,
     bench_warm_start_chain,
     bench_components
