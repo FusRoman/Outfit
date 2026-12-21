@@ -27,7 +27,7 @@ use crate::{
     cache::OutfitCache,
     constants::FitOrbitResult,
     initial_orbit_determination::{api::run_iod_on_observations, IODContext, IODMethod},
-    JPLEphem, OutfitError,
+    EquinoctialElements, JPLEphem, OutfitError,
 };
 
 /// Returns the 2×2 diagonal weight matrix for a single astrometric observation.
@@ -100,7 +100,7 @@ pub fn observation_weight(obs: &Observation, rejected: bool) -> Matrix2<f64> {
 ///   returned in place of a failed correction: a caller that wants it as a
 ///   fallback keeps its own copy.
 pub fn differential_correction<M: IODMethod>(
-    observations: &[Observation],
+    observations: &[&Observation],
     cache: &OutfitCache,
     jpl: &JPLEphem,
     iod_method: &M,
@@ -113,7 +113,8 @@ pub fn differential_correction<M: IODMethod>(
         Some(FitOrbitResult::DifferentialCorrection(_)) => {
             return Err(OutfitError::DifferentialCorrectionFailed(
                 "differential_correction expects an IOD result as initial orbit, \
-             got a DifferentialCorrection result"
+             got a DifferentialCorrection result (use differential_correction_from_elements \
+             to start from any orbit)"
                     .to_string(),
             ));
         }
@@ -131,16 +132,8 @@ pub fn differential_correction<M: IODMethod>(
             "Conversion to equinoctial elements failed".to_string(),
         ))?;
 
-    // ── Build per-observation fit data from the error-model uncertainties ─────
-    let obs_fit_data: Vec<ObsFitData> = observations
-        .iter()
-        .map(|obs| ObsFitData::new(obs.equ_coord().ra_error, obs.equ_coord().dec_error))
-        .collect();
-
-    // ── Run the differential-correction loop ──────────────────────────────────
-    let dc_output = run_differential_correction(
+    let dc_output = differential_correction_from_elements(
         observations,
-        &obs_fit_data,
         &equinoctial_elements,
         cache,
         jpl,
@@ -151,4 +144,58 @@ pub fn differential_correction<M: IODMethod>(
         dc_output.into(),
         normalised_rms,
     )))
+}
+
+/// Differential correction of one trajectory, started from any orbit.
+///
+/// Weights every observation by its astrometric uncertainties
+/// (`1/σ²`, already set by the error model), then runs
+/// [`run_differential_correction`] from `initial_elements`. The start can be
+/// an IOD orbit, a previous fit, or the state of another estimator (e.g. a
+/// Kalman filter converted to equinoctial elements); unlike
+/// [`differential_correction`], nothing requires it to come from an IOD.
+///
+/// # Arguments
+///
+/// - `observations` — the observations of one object, possibly from several
+///   datasets, with their uncertainties set. Their observer states must be in
+///   `cache` (see [`OutfitCache::insert_dataset`]).
+/// - `initial_elements` — starting orbit.
+/// - `cache` — observer geometry of the observations.
+/// - `jpl` — planetary ephemeris.
+/// - `config` — tuning of the correction (propagator, outlier rejection,
+///   Levenberg–Marquardt fallback, …).
+///
+/// # Returns
+///
+/// The full [`DifferentialCorrectionOutput`]: corrected elements, covariance
+/// ([`DifferentialCorrectionOutput::uncertainty`]), per-observation residuals
+/// and selection, run status and method. Check
+/// [`DifferentialCorrectionOutput::status`] before treating the orbit as
+/// converged.
+///
+/// # Errors
+///
+/// Every error of [`run_differential_correction`]
+/// ([`OutfitError::DifferentialCorrectionDiverged`],
+/// [`OutfitError::BizarreOrbit`], [`OutfitError::ObservationNotCached`], …).
+pub fn differential_correction_from_elements(
+    observations: &[&Observation],
+    initial_elements: &EquinoctialElements,
+    cache: &OutfitCache,
+    jpl: &JPLEphem,
+    config: &DifferentialCorrectionConfig,
+) -> Result<DifferentialCorrectionOutput, OutfitError> {
+    let obs_fit_data: Vec<ObsFitData> = observations
+        .iter()
+        .map(|obs| ObsFitData::new(obs.equ_coord().ra_error, obs.equ_coord().dec_error))
+        .collect();
+    run_differential_correction(
+        observations,
+        &obs_fit_data,
+        initial_elements,
+        cache,
+        jpl,
+        config,
+    )
 }

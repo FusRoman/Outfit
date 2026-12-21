@@ -88,7 +88,7 @@ pub fn estimate_best_orbit_over_triplets<M: TripletIODMethod + ?Sized>(
     let window = method.rms_window();
 
     // Best-ranked triplets first.
-    let triplets = generate_triplets(observations, ctx.cache, selection);
+    let triplets = generate_triplets(observations, ctx.cache, selection)?;
 
     if triplets.is_empty() {
         let span = if observations.is_empty() {

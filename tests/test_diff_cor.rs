@@ -21,6 +21,13 @@ use photom::TrajId;
 use photom::{observation_dataset::ObsDataset, observer::error_model::ObsErrorModel};
 use rand::{rngs::StdRng, SeedableRng};
 
+/// Borrowed view of owned observations, as the correction takes them.
+fn as_refs(
+    observations: &[photom::observation_dataset::observation::Observation],
+) -> Vec<&photom::observation_dataset::observation::Observation> {
+    observations.iter().collect()
+}
+
 fn build_test_fixtures() -> (
     JPLEphem,
     Ut1Provider,
@@ -1098,7 +1105,7 @@ impl ShortArc<'_> {
         config: &DifferentialCorrectionConfig,
     ) -> Result<outfit::DifferentialCorrectionOutput, outfit::outfit_errors::OutfitError> {
         outfit::differential_orbit_correction::run_differential_correction(
-            &self.observations,
+            &as_refs(&self.observations),
             &self.fit_data,
             &self.start,
             self.prepared.cache(),
@@ -1343,7 +1350,7 @@ fn test_differential_correction_reports_failure() {
         let unused_rng = StdRng::seed_from_u64(0);
         let run = |config: &DifferentialCorrectionConfig| {
             differential_correction(
-                &arc.observations,
+                &as_refs(&arc.observations),
                 arc.prepared.cache(),
                 arc.jpl,
                 &gauss,

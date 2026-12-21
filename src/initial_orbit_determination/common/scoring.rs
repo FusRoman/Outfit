@@ -261,7 +261,7 @@ pub(crate) mod test_obs_ext {
             dtmax: 30.,
         };
 
-        let triplets = generate_triplets(&traj, &cache, &selection);
+        let triplets = generate_triplets(&traj, &cache, &selection).unwrap();
         let (u1, u2) = select_rms_interval(&traj, triplets.first().unwrap(), &window).unwrap();
 
         assert_eq!(u1, 0);

@@ -139,6 +139,7 @@
 //! * [`rand_distr::NormalError`] – wrapped in [`NoiseInjectionError`](crate::outfit_errors::OutfitError::NoiseInjectionError).
 use photom::{
     observation_dataset::{ObsDatasetError, ObsId},
+    observer::dataset::ObserverId,
     TrajId,
 };
 use thiserror::Error;
@@ -253,6 +254,27 @@ pub enum OutfitError {
 
     #[error("The provided observation {0} has no associated observer (ObserverId is None)")]
     ObserverIdIsNone(ObsId),
+
+    /// An observer is referenced but its body-fixed state is not cached.
+    #[error("Observer {0} is not registered in the observer cache")]
+    UnknownObserver(ObserverId),
+
+    /// Two datasets define the same observer identifier with different
+    /// geodetic positions (typically two datasets numbering their custom
+    /// observers independently).
+    #[error("Observer {0} is defined twice with different positions")]
+    ConflictingObserver(ObserverId),
+
+    /// The observer state of an observation was looked up in an
+    /// [`OutfitCache`](crate::cache::OutfitCache) that does not hold it: the
+    /// dataset of the observation was not inserted in the cache.
+    #[error("No cached observer state for observer {observer} at MJD TT {mjd_tt}")]
+    ObservationNotCached {
+        /// Observer of the observation.
+        observer: ObserverId,
+        /// Epoch of the observation, MJD in the TT scale.
+        mjd_tt: f64,
+    },
 
     #[error(transparent)]
     ObsDatasetError(#[from] ObsDatasetError),

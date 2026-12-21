@@ -129,7 +129,7 @@
 //! let observations = prepared.trajectory(&"K09R05F".into())?;
 //! let mut rng = StdRng::seed_from_u64(42);
 //!
-//! for triplet in generate_triplets(&observations, ctx.cache, &params.triplets) {
+//! for triplet in generate_triplets(&observations, ctx.cache, &params.triplets)? {
 //!     let (err_ra, err_dec) = extract_errors(&observations, triplet.idx_obs);
 //!     let realizations = triplet.realizations_iter(
 //!         &err_ra,

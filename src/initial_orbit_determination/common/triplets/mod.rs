@@ -22,7 +22,7 @@
 //! };
 //! # fn run(prepared: &outfit::PreparedDataset<'_>) -> Result<(), outfit::OutfitError> {
 //! let observations = prepared.trajectory(&"K09R05F".into())?;
-//! let triplets = generate_triplets(&observations, prepared.cache(), &TripletSelection::default());
+//! let triplets = generate_triplets(&observations, prepared.cache(), &TripletSelection::default())?;
 //! # Ok(())
 //! # }
 //! ```
@@ -40,6 +40,7 @@ use std::collections::BinaryHeap;
 use crate::cache::OutfitCache;
 use crate::initial_orbit_determination::common::params::TripletSelection;
 use crate::initial_orbit_determination::common::triplets::index_generator::TripletIndexGenerator;
+use crate::OutfitError;
 
 /// Internal structure holding a weighted observation triplet during selection.
 ///
@@ -262,6 +263,8 @@ fn s_gap(dt: f64, inv_dtw: f64) -> f64 {
 /// # Return
 ///
 /// - A `Vec<ObsTriplet>` of length `≤ max_triplets`, sorted by **ascending** heuristic weight.
+/// - [`OutfitError::ObservationNotCached`] (or [`OutfitError::ObserverIdIsNone`]) when
+///   the observer state of a selected observation is not in `cache`.
 ///
 /// # Complexity
 ///
@@ -279,9 +282,9 @@ pub fn generate_triplets(
     observations: &[&Observation],
     cache: &OutfitCache,
     params: &TripletSelection,
-) -> Vec<ObsTriplet> {
+) -> Result<Vec<ObsTriplet>, OutfitError> {
     if params.max_triplets == 0 || observations.len() < 3 {
-        return Vec::new();
+        return Ok(Vec::new());
     }
 
     // --- Phase 1: build the reduced-index stream and score all feasible triplets.
@@ -365,28 +368,28 @@ fn build_triplet(
     cache: &OutfitCache,
     observations: &[&Observation],
     wt: WeightedTriplet,
-) -> ObsTriplet {
+) -> Result<ObsTriplet, OutfitError> {
     let o1 = &observations[wt.first_idx];
     let o2 = &observations[wt.middle_idx];
     let o3 = &observations[wt.last_idx];
 
     let observer_matrix = Matrix3::from_columns(&[
-        *cache.get_helio_position(o1.index()),
-        *cache.get_helio_position(o2.index()),
-        *cache.get_helio_position(o3.index()),
+        *cache.helio_position(o1)?,
+        *cache.helio_position(o2)?,
+        *cache.helio_position(o3)?,
     ]);
 
     let (o1_ra, o1_dec) = (o1.equ_coord().ra, o1.equ_coord().dec);
     let (o2_ra, o2_dec) = (o2.equ_coord().ra, o2.equ_coord().dec);
     let (o3_ra, o3_dec) = (o3.equ_coord().ra, o3.equ_coord().dec);
 
-    ObsTriplet::new(
+    Ok(ObsTriplet::new(
         Vector3::new(wt.first_idx, wt.middle_idx, wt.last_idx),
         Vector3::new(o1_ra, o2_ra, o3_ra),
         Vector3::new(o1_dec, o2_dec, o3_dec),
         Vector3::new(o1.mjd_tt(), o2.mjd_tt(), o3.mjd_tt()),
         observer_matrix.map(|x| x.into_inner()),
-    )
+    ))
 }
 
 #[cfg(test)]
@@ -427,7 +430,7 @@ mod triplets_iod_tests {
             max_triplets: 10,
         };
 
-        let triplets = generate_triplets(&traj, &cache, &params);
+        let triplets = generate_triplets(&traj, &cache, &params).unwrap();
 
         // We should get at least one triplet back.
         assert!(!triplets.is_empty(), "expected at least one triplet");

@@ -9,7 +9,7 @@
 //!
 //! 1. Build one [`ObsFitData`] per observation from the error model
 //!    (σ_α, σ_δ and optional biases).
-//! 2. Pass a `&[ObsFitData]` (together with the matching `&[Observation]`) to
+//! 2. Pass a `&[ObsFitData]` (together with the matching `&[&Observation]`) to
 //!    [`single_iteration`](super::single_iteration::single_iteration).
 //! 3. Inspect the [`super::single_iteration::SingleIterationResult::updated_obs_fit_data`] returned to
 //!    read the updated residuals and `chi` values.

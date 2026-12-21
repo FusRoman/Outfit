@@ -269,7 +269,7 @@ mod best_orbit_tests {
         );
 
         let mut n_scored = 0;
-        for triplet in generate_triplets(&traj, &cache, &params.triplets) {
+        for triplet in generate_triplets(&traj, &cache, &params.triplets).unwrap() {
             let Ok(solution) = gauss.solve_triplet(&triplet) else {
                 continue;
             };

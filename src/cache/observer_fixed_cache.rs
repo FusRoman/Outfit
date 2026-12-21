@@ -62,7 +62,7 @@ pub type ObserverFixedVelocity = Vector3<NotNan<f64>>;
 ///
 /// - position in **AU**
 /// - velocity in **AU/day** (from Earth rotation)
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ObserverFixedCache {
     /// Geocentric Earth-fixed position of the observer, in AU.
     observer_fixed_positions: ObserverFixedPosition,

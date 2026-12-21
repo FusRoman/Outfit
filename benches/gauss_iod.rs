@@ -85,7 +85,7 @@ fn bench_micro_and_seed(c: &mut Criterion) {
     let seed = subset(&trajectory, &SEED_3X2);
 
     let params = gauss.params();
-    let triplets = generate_triplets(&seed, ctx.cache, &params.triplets);
+    let triplets = generate_triplets(&seed, ctx.cache, &params.triplets).unwrap();
     let triplet = triplets.first().expect("the seed has a triplet").clone();
     let (err_ra, err_dec) = extract_errors(&seed, triplet.idx_obs);
     let solution = gauss
@@ -100,7 +100,7 @@ fn bench_micro_and_seed(c: &mut Criterion) {
 
     let mut group = c.benchmark_group("gauss_iod/micro");
     group.bench_function("generate_triplets", |b| {
-        b.iter(|| generate_triplets(black_box(&seed), ctx.cache, &params.triplets))
+        b.iter(|| generate_triplets(black_box(&seed), ctx.cache, &params.triplets).unwrap())
     });
     group.bench_function("realizations_20", |b| {
         let mut rng = SmallRng::seed_from_u64(1);

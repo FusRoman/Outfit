@@ -383,6 +383,9 @@ pub use crate::orbit_type::{
 
 pub use crate::outfit_errors::OutfitError;
 
+// Observer geometry cache, shared by IOD, differential correction and ephemerides
+pub use crate::cache::{ObserverEpoch, OutfitCache};
+
 // IOD: method trait, Gauss method and its types
 pub use crate::initial_orbit_determination::gauss::{Gauss, GaussParams, GaussResult};
 pub use crate::initial_orbit_determination::{IODMethod, PreparedDataset};
@@ -408,8 +411,9 @@ pub use crate::initial_orbit_determination::FitIOD;
 // Differential correction entry points
 pub use crate::differential_orbit_correction::obs_dataset_api::FitLSQ;
 pub use crate::differential_orbit_correction::{
-    DifferentialCorrectionConfig, DifferentialCorrectionMethod, DifferentialCorrectionOutput,
-    DifferentialCorrectionStatus, LevenbergMarquardtConfig,
+    differential_correction_from_elements, DifferentialCorrectionConfig,
+    DifferentialCorrectionMethod, DifferentialCorrectionOutput, DifferentialCorrectionStatus,
+    LevenbergMarquardtConfig,
 };
 
 // A convenient crate-wide Result alias.

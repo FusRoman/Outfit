@@ -16,8 +16,9 @@ use crate::outfit_errors::OutfitError;
 ///
 /// Fields
 /// -----------------
-/// * `cache` – Observer positions and time conversions precomputed for every
-///   observation of the dataset (see [`OutfitCache::build`]).
+/// * `cache` – Observer positions precomputed for every observation to fit,
+///   possibly from several datasets (see [`OutfitCache::build`] and
+///   [`OutfitCache::insert_dataset`]).
 /// * `jpl` – Planetary ephemeris used to compute predicted positions.
 ///
 /// A [`PreparedDataset`](crate::initial_orbit_determination::PreparedDataset)

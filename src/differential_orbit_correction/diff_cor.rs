@@ -103,7 +103,7 @@ use super::least_square::OrbitalUncertainty;
 /// # Returns
 ///
 /// `(lo, hi)` with `lo <= t0 <= hi` and `lo`/`hi` bounding all observation epochs.
-fn observation_arc_window(observations: &[Observation], t0_mjd_tt: f64) -> (f64, f64) {
+fn observation_arc_window(observations: &[&Observation], t0_mjd_tt: f64) -> (f64, f64) {
     observations
         .iter()
         .fold((t0_mjd_tt, t0_mjd_tt), |(lo, hi), obs| {
@@ -580,7 +580,7 @@ fn retreat(
 ///
 /// Panics if `observations.len() != initial_obs_fit_data.len()`.
 pub fn run_differential_correction(
-    observations: &[Observation],
+    observations: &[&Observation],
     initial_obs_fit_data: &[ObsFitData],
     initial_elements: &EquinoctialElements,
     cache: &OutfitCache,
@@ -749,7 +749,7 @@ fn levenberg_marquardt_correction(
 /// The Gauss–Newton correction with step control and outlier rejection: the
 /// body of [`run_differential_correction`] before its fallback.
 fn gauss_newton(
-    observations: &[Observation],
+    observations: &[&Observation],
     initial_obs_fit_data: &[ObsFitData],
     initial_elements: &EquinoctialElements,
     cache: &OutfitCache,
@@ -990,6 +990,13 @@ fn gauss_newton(
 
 #[cfg(test)]
 mod diff_cor_tests {
+
+    /// Borrowed view of owned observations, as the correction takes them.
+    fn as_refs(
+        observations: &[photom::observation_dataset::observation::Observation],
+    ) -> Vec<&photom::observation_dataset::observation::Observation> {
+        observations.iter().collect()
+    }
     use super::*;
     use crate::{
         differential_orbit_correction::obs_fit_data::{ObsFitData, ObsSelection},
@@ -1092,7 +1099,7 @@ mod diff_cor_tests {
         };
 
         let result = run_differential_correction(
-            &observations,
+            &as_refs(&observations),
             &obs_fit_data,
             &elements,
             &cache,
@@ -1143,7 +1150,7 @@ mod diff_cor_tests {
 
         // All inactive → inversion fails → DifferentialCorrectionFailed
         let result = run_differential_correction(
-            &observations,
+            &as_refs(&observations),
             &obs_fit_data,
             &elements,
             &cache,
@@ -1184,7 +1191,7 @@ mod diff_cor_tests {
         };
 
         let result = run_differential_correction(
-            &observations,
+            &as_refs(&observations),
             &obs_fit_data,
             &hyperbolic,
             &cache,
@@ -1223,7 +1230,7 @@ mod diff_cor_tests {
         // detects a bizarre orbit, so we accept that error but verify the
         // counter was incremented.
         match run_differential_correction(
-            &observations,
+            &as_refs(&observations),
             &obs_fit_data,
             &elements,
             &cache,
@@ -1260,7 +1267,7 @@ mod diff_cor_tests {
         };
 
         match run_differential_correction(
-            &observations,
+            &as_refs(&observations),
             &obs_fit_data,
             &elements,
             &cache,
@@ -1302,7 +1309,7 @@ mod diff_cor_tests {
         };
 
         match run_differential_correction(
-            &observations,
+            &as_refs(&observations),
             &obs_fit_data,
             &elements,
             &cache,
@@ -1328,7 +1335,7 @@ mod diff_cor_tests {
             .collect();
 
         // Anchor before the first observation: window must stretch back to it.
-        let (lo, hi) = observation_arc_window(&observations, t0);
+        let (lo, hi) = observation_arc_window(&as_refs(&observations), t0);
         let obs_lo = observations
             .iter()
             .map(|o| o.mjd_tt())

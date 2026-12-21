@@ -146,7 +146,7 @@ pub struct SingleIterationResult {
 /// Panics if `observations.len() != obs_fit_data.len()`.
 #[allow(clippy::too_many_arguments)]
 pub fn single_iteration(
-    observations: &[Observation],
+    observations: &[&Observation],
     obs_fit_data: &[ObsFitData],
     elements: &EquinoctialElements,
     free_elements: &[bool; 6],
@@ -299,6 +299,13 @@ pub fn single_iteration(
 
 #[cfg(test)]
 mod single_iteration_tests {
+
+    /// Borrowed view of owned observations, as the correction takes them.
+    fn as_refs(
+        observations: &[photom::observation_dataset::observation::Observation],
+    ) -> Vec<&photom::observation_dataset::observation::Observation> {
+        observations.iter().collect()
+    }
     use super::*;
     use crate::{
         differential_orbit_correction::obs_fit_data::ObsSelection,
@@ -408,7 +415,7 @@ mod single_iteration_tests {
             .collect();
 
         let result = single_iteration(
-            &observations,
+            &as_refs(&observations),
             &obs_fit_data,
             &elements,
             &[true; 6],
@@ -456,7 +463,7 @@ mod single_iteration_tests {
         let propagator = PropagatorKind::NBody(crate::propagator::NBodyConfig::default());
         let run = |fit_data: &[ObsFitData]| {
             single_iteration(
-                &observations,
+                &as_refs(&observations),
                 fit_data,
                 &hyperbolic,
                 &[true; 6],
@@ -503,7 +510,7 @@ mod single_iteration_tests {
             .collect();
 
         let result = single_iteration(
-            &observations,
+            &as_refs(&observations),
             &obs_fit_data,
             &elements,
             &[true; 6],
@@ -544,7 +551,7 @@ mod single_iteration_tests {
             .collect();
 
         let result = single_iteration(
-            &observations,
+            &as_refs(&observations),
             &obs_fit_data,
             &elements,
             &[true; 6],
@@ -581,7 +588,7 @@ mod single_iteration_tests {
         free[0] = false;
 
         let result = single_iteration(
-            &observations,
+            &as_refs(&observations),
             &obs_fit_data,
             &elements,
             &free,
@@ -622,7 +629,7 @@ mod single_iteration_tests {
         obs_fit_data[3].selection = ObsSelection::ForcedOut;
 
         let result = single_iteration(
-            &observations,
+            &as_refs(&observations),
             &obs_fit_data,
             &elements,
             &[true; 6],
@@ -661,7 +668,7 @@ mod single_iteration_tests {
             .collect();
 
         let result = single_iteration(
-            &observations,
+            &as_refs(&observations),
             &obs_fit_data,
             &elements,
             &[true; 6],

@@ -112,7 +112,7 @@ impl Default for LevenbergMarquardtConfig {
 /// Inputs of the orbit fit that do not change during a minimisation.
 pub(crate) struct FitContext<'a> {
     /// Observations of the trajectory.
-    pub observations: &'a [Observation],
+    pub observations: &'a [&'a Observation],
     /// Observer geometry cache.
     pub cache: &'a OutfitCache,
     /// Planetary ephemeris.

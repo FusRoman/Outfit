@@ -194,17 +194,17 @@ impl FitIOD for ObsDataset {
     }
 }
 
-/// IOD of an already prepared, owned trajectory (used by the differential
+/// IOD of an already prepared trajectory (used by the differential
 /// correction when no initial orbit is given).
 ///
 /// The observations are sorted by time before fitting.
 pub(crate) fn run_iod_on_observations<M: IODMethod>(
-    observations: &[Observation],
+    observations: &[&Observation],
     ctx: &IODContext<'_>,
     method: &M,
     rng: &mut impl rand::Rng,
 ) -> Result<FitOrbitResult, OutfitError> {
-    let mut refs: Vec<&Observation> = observations.iter().collect();
+    let mut refs: Vec<&Observation> = observations.to_vec();
     refs.sort_by(|a, b| a.mjd_tt().total_cmp(&b.mjd_tt()));
     method.fit_observations(&refs, ctx, rng)
 }

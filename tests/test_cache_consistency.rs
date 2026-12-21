@@ -64,8 +64,8 @@ fn sample_helio_positions(
     let indices = [0, traj.len() / 2, traj.len() - 1];
     indices.map(|idx| {
         cache
-            .get_centric(traj[idx].index())
-            .helio_position
+            .helio_position(traj[idx])
+            .expect("observation in the cache")
             .map(|x| x.into_inner())
     })
 }

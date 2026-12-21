@@ -27,11 +27,7 @@ use crate::{
     FullOrbitResult, JPLEphem, OutfitError,
 };
 use hifitime::ut1::Ut1Provider;
-use photom::{
-    observation_dataset::{observation::Observation, ObsDataset},
-    observer::error_model::ObsErrorModel,
-    TrajId,
-};
+use photom::{observation_dataset::ObsDataset, observer::error_model::ObsErrorModel, TrajId};
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Trait definition
@@ -197,9 +193,8 @@ fn run_differential_correction_for_trajectory<M: IODMethod>(
     initial_orbits: Option<&FullOrbitResult>,
     rng: &mut impl rand::Rng,
 ) -> Result<FitOrbitResult, OutfitError> {
-    // Owned, time-sorted observations of the trajectory.
-    let observations: Vec<Observation> =
-        prepared.trajectory(traj_id)?.into_iter().cloned().collect();
+    // Time-sorted observations of the trajectory.
+    let observations = prepared.trajectory(traj_id)?;
 
     let orbit = initial_orbits
         .and_then(|map| map.get(traj_id))

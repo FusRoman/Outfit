@@ -6,6 +6,56 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ### Breaking
 
+- **`OutfitCache` is keyed by observer and epoch, no longer by dataset index**
+  - The observer states were stored by `ObsIndex`, the rank of an
+    observation in **one** `ObsDataset`. An orbit could only be fitted on
+    observations of the dataset the cache was built from: observations of
+    several datasets (one dataset per night of a survey stream) had to be
+    copied into a new dataset, and a new cache built, for every fit; and two
+    datasets' indices collided.
+  - The cache now holds one entry per `ObserverEpoch` (an observer at an
+    epoch), shared by every observation of that observer at that epoch,
+    whatever its dataset. `OutfitCache::new` makes an empty cache,
+    `OutfitCache::insert_dataset` adds a dataset (only the missing observer
+    epochs are computed; on error the cache is unchanged),
+    `OutfitCache::retain_epochs` drops epochs from a long-lived cache.
+    `OutfitCache::build` keeps its signature (`new` + `insert_dataset`).
+  - The accessors take the observation and return a `Result`:
+    `centric(obs)`, `geocentric_position(obs)`, `geocentric_velocity(obs)`
+    (now `Result<Option<&_>>`), `helio_position(obs)`, `fixed(observer_id)`.
+    New errors `OutfitError::ObservationNotCached { observer, mjd_tt }` (the
+    observation's dataset was not inserted), `OutfitError::UnknownObserver`
+    and `OutfitError::ConflictingObserver` (two datasets define one custom
+    observer id at different positions).
+  - All the observations of one exposure share an entry: the observer
+    states are computed once per exposure instead of once per observation.
+  - `generate_triplets` returns `Result<Vec<ObsTriplet>, OutfitError>` (a
+    selected observation may be missing from the cache).
+  - `OutfitCache` and `ObserverEpoch` are re-exported at the crate root.
+    `build_centric_observer_cache` is replaced by `compute_centric_entries`
+    (one entry per `ObserverEpoch`); `CentricObserverCache` is a map.
+  - Numerical results are bit-for-bit identical.
+  - Migration:
+
+    | Before | After |
+    |---|---|
+    | `cache.get_helio_position(obs.index())` | `cache.helio_position(obs)?` |
+    | `cache.get_observer_geocentric_position(obs.index())` | `cache.geocentric_position(obs)?` |
+    | `cache.get_observer_geocentric_velocity(obs.index())` | `cache.geocentric_velocity(obs)?` |
+    | `cache.get_centric(obs.index())` | `cache.centric(obs)?` |
+    | `cache.get_fixed(id)`, `cache.get_observer_fixed_cache(id)` | `cache.fixed(id)` |
+    | `generate_triplets(…)` | `generate_triplets(…)?` |
+    | one dataset and one cache per fit on several datasets | `cache.insert_dataset(&each_dataset, …)?` once, then fit the observations directly |
+
+- **The differential correction takes borrowed observations**
+  - `differential_correction`, `run_differential_correction`,
+    `single_iteration` take `&[&Observation]` instead of `&[Observation]`,
+    like the IOD entry points: the observations stay in their datasets, and
+    `FitLSQ` no longer clones each trajectory before the correction.
+  - Migration: pass `&observations.iter().collect::<Vec<_>>()` for an owned
+    `Vec<Observation>`, or the `Vec<&Observation>` of
+    `PreparedDataset::trajectory` directly.
+
 - **IOD module restructured around an `IODMethod` trait; Gauss is now one
   method among others**
   - New trait `initial_orbit_determination::IODMethod`, implemented by the
@@ -86,6 +136,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
   exhaustive `match` on it needs a new arm.
 
 ### Added
+
+- **Differential correction from any orbit**
+  - New `differential_correction_from_elements(observations, initial_elements,
+    cache, jpl, config)`, re-exported at the crate root: weights the
+    observations by their uncertainties and runs `run_differential_correction`
+    from any starting `EquinoctialElements` (an IOD orbit, a previous fit, the
+    state of a Kalman filter…). `differential_correction` still requires an
+    IOD orbit as start, and now delegates to it.
+  - Returns the full `DifferentialCorrectionOutput` (elements, covariance,
+    residuals, status, method).
+  - New test `test_cache_multi_dataset`: Gauss IOD then this correction on
+    the observations of 2015 AB split over three datasets reproduce the
+    single-dataset fit bit for bit; a property test checks that any split of
+    the observations over datasets, inserted in any order, gives every
+    observation the observer state of the single-dataset cache.
 
 - **Run status of the differential correction**
   - New `DifferentialCorrectionStatus`, in

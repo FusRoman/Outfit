@@ -307,21 +307,24 @@ type TopocentricGeometryInputsWithoutAsteroid = Vector3<f64>;
 
 /// Resolves Earth's heliocentric position and the observer's heliocentric position
 /// for a given observation epoch, both in equatorial J2000.
+///
+/// Fails with [`OutfitError::ObservationNotCached`] when the observer state of
+/// `observation` is not in `cache`.
 fn resolve_observer_geometry(
     observation: &Observation,
     cache: &OutfitCache,
     jpl: &JPLEphem,
     obs_epoch: &Epoch,
-) -> TopocentricGeometryInputsWithoutAsteroid {
+) -> Result<TopocentricGeometryInputsWithoutAsteroid, OutfitError> {
     let (earth_position_equ, _) = jpl.earth_ephemeris(obs_epoch, EphemerisFrame::Equatorial, false);
     let earth_pos_ecl = ROT_EQUMJ2000_TO_ECLMJ2000 * earth_position_equ;
 
     let geo_obs_pos = cache
-        .get_observer_geocentric_position(observation.index())
+        .geocentric_position(observation)?
         .map(|x| x.into_inner());
 
     let obs_pos_ecl = geo_obs_pos + earth_pos_ecl;
-    ROT_ECLMJ2000_TO_EQUMJ2000 * obs_pos_ecl
+    Ok(ROT_ECLMJ2000_TO_EQUMJ2000 * obs_pos_ecl)
 }
 
 /// Propagates the asteroid to the observation epoch (two-body, no derivatives)
@@ -336,7 +339,7 @@ fn resolve_2body_geometry(
     let (pos_ecl, vel_ecl, _) = elements.propagate_twobody(0.0, dt, false)?;
 
     let obs_epoch = Epoch::from_mjd_in_time_scale(observation.mjd_tt(), hifitime::TimeScale::TT);
-    let obs_pos_equ = resolve_observer_geometry(observation, cache, jpl, &obs_epoch);
+    let obs_pos_equ = resolve_observer_geometry(observation, cache, jpl, &obs_epoch)?;
 
     Ok(TopocentricGeometryInputs {
         ast_pos_equ: ROT_ECLMJ2000_TO_EQUMJ2000 * pos_ecl,
@@ -418,7 +421,7 @@ impl ObservationEphemeris for Observation {
             .expect("propagate_twobody with compute_derivatives=true must return jacobians");
 
         let obs_epoch = Epoch::from_mjd_in_time_scale(self.mjd_tt(), hifitime::TimeScale::TT);
-        let obs_pos_equ = resolve_observer_geometry(self, cache, jpl, &obs_epoch);
+        let obs_pos_equ = resolve_observer_geometry(self, cache, jpl, &obs_epoch)?;
 
         let ast_pos_equ = ROT_ECLMJ2000_TO_EQUMJ2000 * pos_ecl;
         let ast_vel_equ = ROT_ECLMJ2000_TO_EQUMJ2000 * vel_ecl;
@@ -453,7 +456,7 @@ impl ObservationEphemeris for Observation {
             equinoctial_element.propagate_nbody(t1_mjd_tt, jpl, config, perturber_ephem)?;
 
         let obs_epoch = Epoch::from_mjd_in_time_scale(t1_mjd_tt, hifitime::TimeScale::TT);
-        let obs_pos_equ = resolve_observer_geometry(self, cache, jpl, &obs_epoch);
+        let obs_pos_equ = resolve_observer_geometry(self, cache, jpl, &obs_epoch)?;
 
         let ast_pos_equ = ROT_ECLMJ2000_TO_EQUMJ2000 * nbody_result.position;
         let ast_vel_equ = ROT_ECLMJ2000_TO_EQUMJ2000 * nbody_result.velocity;
